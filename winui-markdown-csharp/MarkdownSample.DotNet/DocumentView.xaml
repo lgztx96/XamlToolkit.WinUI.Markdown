@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="MarkdownSample.DotNet.DocumentView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:editor="using:WinUIEditor"
+    xmlns:md="using:XamlToolkit.WinUI.Markdown"
+    xmlns:xtk="using:XamlToolkit.WinUI.Controls">
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="EditorColumn" Width="*" />
+            <ColumnDefinition x:Name="EditorGap" Width="8" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <editor:CodeEditorControl
+            x:Name="Editor"
+            Grid.Column="0"
+            Padding="0,8,6,8"
+            Background="Transparent"
+            BorderThickness="0"
+            FontFamily="Cascadia Mono, Consolas, Courier New"
+            FontSize="13"
+            ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+            ScrollViewer.VerticalScrollBarVisibility="Auto" />
+
+        <xtk:GridSplitter
+            Grid.Column="1"
+            HorizontalAlignment="Center"
+            ResizeBehavior="PreviousAndNext"
+            ResizeDirection="Columns" />
+
+        <Grid Grid.Column="2">
+            <ScrollViewer
+                x:Name="PreviewScroller"
+                HorizontalScrollBarVisibility="Disabled"
+                VerticalScrollBarVisibility="Auto"
+                Visibility="Collapsed">
+                <md:MarkdownTextBlock x:Name="Preview" Margin="12,8,0,8" />
+            </ScrollViewer>
+            <md:MarkdownView
+                x:Name="PreviewD2D"
+                Padding="12,8,0,8"
+                FontFamily="Segoe UI Variable"
+                Visibility="Visible">
+                <md:MarkdownView.ContextFlyout>
+                    <MenuFlyout>
+                        <MenuFlyoutItem
+                            x:Name="CopyMenuItem"
+                            Click="OnCopySelection"
+                            KeyboardAcceleratorTextOverride="Ctrl+C"
+                            Text="Copy">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE8C8;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem
+                            x:Name="SelectAllMenuItem"
+                            Click="OnSelectAll"
+                            KeyboardAcceleratorTextOverride="Ctrl+A"
+                            Text="Select all">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE8B3;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem
+                            x:Name="ClearSelectionMenuItem"
+                            Click="OnClearSelection"
+                            Text="Clear selection">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE894;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem
+                            x:Name="ScrollEndMenuItem"
+                            Click="OnScrollToEnd"
+                            Text="Scroll to end">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE74B;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                    </MenuFlyout>
+                </md:MarkdownView.ContextFlyout>
+            </md:MarkdownView>
+        </Grid>
+    </Grid>
+</UserControl>

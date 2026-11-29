@@ -1,0 +1,43 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<package>
+	<metadata>
+		<id>XamlToolkit.WinUI.Markdown</id>
+		<version>0.1.0-alpha</version>
+		<title>XamlToolkit.WinUI.Markdown</title>
+		<authors>lgztx96</authors>
+		<owners>lgztx96</owners>
+		<requireLicenseAcceptance>false</requireLicenseAcceptance>
+		<license type="expression">MIT</license>
+		<projectUrl>https://github.com/lgztx96/CommunityToolkit.WinUI</projectUrl>
+		<repository type="git" url="https://github.com/lgztx96/CommunityToolkit.WinUI.git"/>
+		<description>WinUI Markdown controls with XAML and Direct2D renderers, implemented in Rust.</description>
+		<releaseNotes>Adds InfoBar-style alert surfaces, WinUI-style task checkboxes, translucent inline highlights, content-sized auto-height layout, a read-only UI Automation TextPattern for MarkdownView, and preview font-size/theme polish.</releaseNotes>
+		<tags>Windows Community Toolkit WCT WinUI WinRT WindowsAppSDK WASDK WinAppSDK Xaml Markdown Rust Native</tags>
+		<readme>Readme.md</readme>
+		<dependencies>
+			<dependency id="Microsoft.WindowsAppSDK.WinUI" version="1.8.260803003" />
+		</dependencies>
+	</metadata>
+
+	<files>
+		<file src="README.md" target="Readme.md" />
+
+		<file target="build\native\XamlToolkit.WinUI.Markdown.targets"                                    src="XamlToolkit.WinUI.Markdown.Native.targets" />
+		<file target="build\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.targets"                src="XamlToolkit.WinUI.Markdown.Managed.targets" />
+
+		<file target="lib\native\XamlToolkit.WinUI.Markdown.winmd"   src="..\..\winui-markdown\metadata\XamlToolkit.WinUI.Markdown.winmd" />
+		<file target="lib\native\XamlToolkit.WinUI.Markdown.pri"     src="..\..\winui-markdown\target\release\XamlToolkit.WinUI.Markdown.pri" />
+
+		<file target="lib\native\variants\slim\win-x64\XamlToolkit.WinUI.Markdown.dll"    src="..\..\winui-markdown\target\variants\slim\x64\xamltoolkit_winui_markdown.dll" />
+		<file target="lib\native\variants\slim\win-x86\XamlToolkit.WinUI.Markdown.dll"    src="..\..\winui-markdown\target\variants\slim\x86\xamltoolkit_winui_markdown.dll" />
+		<file target="lib\native\variants\slim\win-arm64\XamlToolkit.WinUI.Markdown.dll"  src="..\..\winui-markdown\target\variants\slim\arm64\xamltoolkit_winui_markdown.dll" />
+
+		<file target="lib\native\variants\full\win-x64\XamlToolkit.WinUI.Markdown.dll"    src="..\..\winui-markdown\target\variants\full\x64\xamltoolkit_winui_markdown.dll" />
+		<file target="lib\native\variants\full\win-x86\XamlToolkit.WinUI.Markdown.dll"    src="..\..\winui-markdown\target\variants\full\x86\xamltoolkit_winui_markdown.dll" />
+		<file target="lib\native\variants\full\win-arm64\XamlToolkit.WinUI.Markdown.dll"  src="..\..\winui-markdown\target\variants\full\arm64\xamltoolkit_winui_markdown.dll" />
+
+		<file target="lib\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.Interop.dll" src="..\XamlToolkit.WinUI.Markdown.Interop\bin\Release\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.Interop.dll" />
+		<file target="lib\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.Interop.pri" src="..\XamlToolkit.WinUI.Markdown.Interop\bin\Release\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.pri" />
+		<file target="lib\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.Interop.pdb" src="..\XamlToolkit.WinUI.Markdown.Interop\bin\Release\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.Interop.pdb" />
+	</files>
+</package>

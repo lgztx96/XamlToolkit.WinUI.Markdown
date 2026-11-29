@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+	<PropertyGroup>
+		<WinUIToolkitPlatform Condition="'$(Platform)' == 'Win32'">x86</WinUIToolkitPlatform>
+		<WinUIToolkitPlatform Condition="'$(Platform)' != 'Win32'">$(Platform)</WinUIToolkitPlatform>
+	</PropertyGroup>
+
+	<PropertyGroup>
+		<XamlToolkitMarkdownVariant Condition="'$(XamlToolkitMarkdownVariant)' == ''">Slim</XamlToolkitMarkdownVariant>
+		<_XamlToolkitMarkdownVariantLower>$([System.String]::Copy('$(XamlToolkitMarkdownVariant)').ToLowerInvariant())</_XamlToolkitMarkdownVariantLower>
+		<WinUIToolkitVariantPath>$(MSBuildThisFileDirectory)..\..\lib\native\variants\$(_XamlToolkitMarkdownVariantLower)\win-$(WinUIToolkitPlatform)\XamlToolkit.WinUI.Markdown.dll</WinUIToolkitVariantPath>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<Reference Include="$(MSBuildThisFileDirectory)..\..\lib\native\XamlToolkit.WinUI.Markdown.winmd">
+			<WinMDFile>true</WinMDFile>
+			<Implementation>XamlToolkit.WinUI.Markdown.dll</Implementation>
+		</Reference>
+		<ReferenceCopyLocalPaths Include="$(WinUIToolkitVariantPath)" Condition="'$(WinUIToolkitPlatform)' != ''" />
+	</ItemGroup>
+
+	<Target Name="WinUIToolkitValidateMarkdownVariantNative" BeforeTargets="BeforeBuild"
+		Condition="'$(_XamlToolkitMarkdownVariantLower)' != 'slim' and '$(_XamlToolkitMarkdownVariantLower)' != 'full'">
+		<Error Code="MDN0003"
+			Text="Unknown XamlToolkitMarkdownVariant '$(XamlToolkitMarkdownVariant)'. Use 'Slim' or 'Full'." />
+	</Target>
+
+	<Target Name="WinUIToolkitCopyMarkdownVariantNative" AfterTargets="Build"
+		Condition="'$(WinUIToolkitPlatform)' != ''">
+		<Error Condition="!Exists('$(WinUIToolkitVariantPath)')" Code="MDN0004"
+			Text="The selected XamlToolkitMarkdownVariant '$(XamlToolkitMarkdownVariant)' has no native DLL at '$(WinUIToolkitVariantPath)'." />
+		<Copy SourceFiles="$(WinUIToolkitVariantPath)"
+			DestinationFiles="$(OutDir)XamlToolkit.WinUI.Markdown.dll" />
+		<Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\lib\native\XamlToolkit.WinUI.Markdown.pri"
+			DestinationFiles="$(OutDir)XamlToolkit.WinUI.Markdown.pri"
+			Condition="Exists('$(MSBuildThisFileDirectory)..\..\lib\native\XamlToolkit.WinUI.Markdown.pri')" />
+	</Target>
+
+</Project>

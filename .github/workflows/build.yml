@@ -1,0 +1,292 @@
+name: Build XamlToolkit.WinUI.Markdown
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+env:
+  LLVM_VERSION: "23.1.4"
+
+jobs:
+  native:
+    name: Native component (${{ matrix.arch }}, ${{ matrix.variant }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            cargo-target: ""
+            msvc-arch: x64
+            variant: slim
+            cargo-features: ""
+          - arch: x64
+            cargo-target: ""
+            msvc-arch: x64
+            variant: full
+            cargo-features: mermaid
+          - arch: x86
+            cargo-target: i686-pc-windows-msvc
+            msvc-arch: x86
+            variant: slim
+            cargo-features: ""
+          - arch: x86
+            cargo-target: i686-pc-windows-msvc
+            msvc-arch: x86
+            variant: full
+            cargo-features: mermaid
+          - arch: arm64
+            cargo-target: aarch64-pc-windows-msvc
+            msvc-arch: amd64_arm64
+            variant: slim
+            cargo-features: ""
+          - arch: arm64
+            cargo-target: aarch64-pc-windows-msvc
+            msvc-arch: amd64_arm64
+            variant: full
+            cargo-features: mermaid
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.arch == 'x64' && 'x86_64-pc-windows-msvc' || matrix.cargo-target }}
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc-arch }}
+
+      - name: Install LLVM
+        shell: pwsh
+        run: |
+          $version = $env:LLVM_VERSION
+          $arch = switch ($env:RUNNER_ARCH) {
+            "X64" { "x86_64" }
+            "ARM64" { "aarch64" }
+            default { throw "Unsupported runner architecture: $env:RUNNER_ARCH" }
+          }
+          $asset = "clang+llvm-$version-$arch-pc-windows-msvc.tar.zst"
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/$asset"
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          $llvm = Join-Path $env:RUNNER_TEMP "llvm-$version-$arch"
+          New-Item -ItemType Directory -Path $llvm -Force | Out-Null
+
+          curl.exe -L --fail --retry 3 --output $archive $url
+
+          $sevenZip = Join-Path $env:ProgramFiles "7-Zip\7z.exe"
+          if (-not (Test-Path $sevenZip)) {
+            $sevenZip = (Get-Command 7z.exe -ErrorAction Stop).Source
+          }
+          & $sevenZip x $archive "-o$llvm" -y
+          Remove-Item $archive -Force
+          $inner = Get-ChildItem $llvm -Filter *.tar | Select-Object -First 1
+          if (-not $inner) {
+            throw "No .tar found after extracting $asset"
+          }
+          & "$env:SystemRoot\System32\tar.exe" -xf $inner.FullName -C $llvm
+          Remove-Item $inner.FullName
+
+          $bin = Get-ChildItem $llvm -Directory |
+            ForEach-Object { Join-Path $_.FullName "bin" } |
+            Where-Object { Test-Path (Join-Path $_ "clang-cl.exe") } |
+            Select-Object -First 1
+          if (-not $bin) {
+            throw "clang-cl.exe was not found after extracting $asset"
+          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append
+          "LLVM_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Verify LLVM
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:LLVM_BIN;$env:PATH"
+          clang --version
+          clang-cl --version
+          lld-link --version
+          llvm-ml --version
+
+      - name: Build native component
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:LLVM_BIN;$env:PATH"
+          $arguments = @("build", "--release", "--manifest-path", "winui-markdown/Cargo.toml")
+          if ($env:CARGO_TARGET) {
+            $arguments += @("--target", $env:CARGO_TARGET)
+          }
+          if ($env:CARGO_FEATURES) {
+            $arguments += @("--features", $env:CARGO_FEATURES)
+          }
+          cargo @arguments
+        env:
+          CARGO_TARGET: ${{ matrix.cargo-target }}
+          CARGO_FEATURES: ${{ matrix.cargo-features }}
+          CC: clang-cl
+          CXX: clang-cl
+          CC_x86_64_pc_windows_msvc: clang-cl
+          CXX_x86_64_pc_windows_msvc: clang-cl
+          CC_i686_pc_windows_msvc: clang-cl
+          CXX_i686_pc_windows_msvc: clang-cl
+          CC_aarch64_pc_windows_msvc: clang-cl
+          CXX_aarch64_pc_windows_msvc: clang-cl
+
+      - name: Collect native artifacts
+        shell: pwsh
+        run: |
+          $target = $env:CARGO_TARGET
+          $release = if ($target) { "winui-markdown/target/$target/release" } else { "winui-markdown/target/release" }
+          $staging = "staging/${{ matrix.arch }}/${{ matrix.variant }}"
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+
+          Copy-Item "$release/xamltoolkit_winui_markdown.dll" "$staging/"
+          Copy-Item "$release/xamltoolkit_winui_markdown.pdb" "$staging/"
+
+          # The PRI and winmd are architecture-neutral; upload them once with slim/x64.
+          if ("${{ matrix.arch }}" -eq "x64" -and "${{ matrix.variant }}" -eq "slim") {
+            Copy-Item "$release/XamlToolkit.WinUI.Markdown.pri" "$staging/"
+            Copy-Item "winui-markdown/metadata/XamlToolkit.WinUI.Markdown.winmd" "$staging/"
+          }
+        env:
+          CARGO_TARGET: ${{ matrix.cargo-target }}
+
+      - name: Upload native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.arch }}-${{ matrix.variant }}
+          path: staging/${{ matrix.arch }}/${{ matrix.variant }}
+          if-no-files-found: error
+
+  test:
+    name: Rust tests
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Run tests
+        shell: pwsh
+        run: cargo test --manifest-path winui-markdown/Cargo.toml --lib --features mermaid
+
+  package:
+    name: Managed projection and NuGet
+    needs: [native, test]
+    runs-on: windows-latest
+    env:
+      NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install NuGet
+        uses: nuget/setup-nuget@v2
+
+      - name: Download native artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: native
+
+      - name: Restore native build layout
+        shell: pwsh
+        run: |
+          $arches = @("x64", "x86", "arm64")
+          $variants = @("slim", "full")
+          foreach ($arch in $arches) {
+            foreach ($variant in $variants) {
+              $source = "native/native-$arch-$variant"
+              if (-not (Test-Path $source)) {
+                throw "Missing native artifact $source"
+              }
+              $destination = "winui-markdown/target/variants/$variant/$arch"
+              New-Item -ItemType Directory -Path $destination -Force | Out-Null
+              Copy-Item "$source/*" $destination -Force
+            }
+          }
+
+          # The C#/WinRT projection reads the theme PRI and winmd from the regular
+          # component layout; they are shared by both variants.
+          New-Item -ItemType Directory -Path winui-markdown/target/release -Force | Out-Null
+          Copy-Item native/native-x64-slim/* winui-markdown/target/release/ -Force
+          Copy-Item winui-markdown/target/release/XamlToolkit.WinUI.Markdown.winmd winui-markdown/metadata/ -Force
+          Remove-Item winui-markdown/target/release/XamlToolkit.WinUI.Markdown.winmd
+
+      - name: Build C#/WinRT projection
+        shell: pwsh
+        run: |
+          dotnet build `
+            winui-markdown-csharp/XamlToolkit.WinUI.Markdown.Interop/XamlToolkit.WinUI.Markdown.Interop.csproj `
+            -c Release `
+            -p:SkipMarkdownComponentBuild=true `
+            -v:minimal
+
+      - name: Pack NuGet
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path winui-markdown-csharp/artifacts -Force | Out-Null
+          Push-Location winui-markdown-csharp/nuget
+          nuget pack XamlToolkit.WinUI.Markdown.nuspec -OutputDirectory ../artifacts
+          Pop-Location
+
+      - name: Publish to nuget.org
+        if: env.NUGET_API_KEY != ''
+        shell: pwsh
+        run: |
+          Get-ChildItem winui-markdown-csharp/artifacts/*.nupkg | ForEach-Object {
+            dotnet nuget push $_.FullName `
+              --api-key $env:NUGET_API_KEY `
+              --source https://api.nuget.org/v3/index.json `
+              --skip-duplicate
+          }
+
+      - name: Collect release archives
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release -Force | Out-Null
+          $arches = @("x64", "x86", "arm64")
+          foreach ($arch in $arches) {
+            # Keep the existing per-architecture archive as the slim build.
+            Compress-Archive -Path "native/native-$arch-slim/*" `
+              -DestinationPath "release/XamlToolkit.WinUI.Markdown-$arch.zip" -Force
+
+            # The full archive adds the Mermaid DLL; the PRI and winmd are shared.
+            $full = "release/full-$arch"
+            New-Item -ItemType Directory -Path $full -Force | Out-Null
+            Copy-Item "native/native-$arch-full/*" $full -Force
+            Copy-Item native/native-x64-slim/XamlToolkit.WinUI.Markdown.pri $full -Force
+            Copy-Item native/native-x64-slim/XamlToolkit.WinUI.Markdown.winmd $full -Force
+            Compress-Archive -Path "$full/*" `
+              -DestinationPath "release/XamlToolkit.WinUI.Markdown-$arch-full.zip" -Force
+          }
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            winui-markdown-csharp/artifacts/*.nupkg
+            release/*.zip
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,9 @@
+# Hybrid CRT for the MSVC builds: the vcruntime/libcmt part is static, while the UCRT
+# stays the OS's ucrtbase.dll. Rustflags are Cargo configuration (not manifest keys), so
+# they live here and apply to the cargo invocations from this repository.
+[target.'cfg(target_env = "msvc")']
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/nodefaultlib:libucrt.lib",
+    "-C", "link-arg=ucrt.lib",
+]

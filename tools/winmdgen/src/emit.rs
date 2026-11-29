@@ -1,0 +1,2107 @@
+//! Emits a WinRT `.winmd` from the parsed IDL.
+//!
+//! Unlike an interface-only compiler, a runtimeclass gets its members twice, exactly as
+//! midlrt does: once on the generated default interface and once as class-level rows
+//! (midlrt's "runtimeclass members"). The class rows are what the XAML markup compiler
+//! reads for `<Setter Property="…">`; interfaces are what projections (CsWinRT,
+//! windows-bindgen) consume.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use windows_metadata as metadata;
+use windows_metadata::reader::{Index, TypeCategory};
+use windows_metadata::writer;
+
+use crate::guid;
+use crate::idl::{
+    self, AttrArg, Attribute, Class, Ctor, Delegate, Enum, Interface, Member, Param, Struct,
+    TypeSpec,
+};
+
+const VERSION: u32 = 1;
+const THREADING_BOTH: i32 = 3;
+const MARSHALING_AGILE: i32 = 2;
+
+pub fn generate(idl_path: &Path, output_path: &Path, references: &[PathBuf]) -> Result<(), String> {
+    let source = std::fs::read_to_string(idl_path)
+        .map_err(|error| format!("cannot read `{}`: {error}", idl_path.display()))?;
+    let idl = idl::parse(&source).map_err(|error| format!("{}: {error}", idl_path.display()))?;
+    if idl.namespaces.len() != 1 {
+        return Err(format!(
+            "{}: the IDL must declare exactly one namespace (found {})",
+            idl_path.display(),
+            idl.namespaces.len()
+        ));
+    }
+    let namespace = &idl.namespaces[0];
+    if let Some(import) = idl.imports.first().or_else(|| namespace.imports.first()) {
+        return Err(format!(
+            "{}: `import \"{import}\"` is not resolved; winmdgen compiles a single IDL file, so give the referenced metadata as a reference winmd instead",
+            idl_path.display()
+        ));
+    }
+    if !namespace.namespaces.is_empty() {
+        return Err(format!(
+            "{}: nested namespace declarations are not supported; use a dotted namespace name (`namespace {}.{}`) instead",
+            idl_path.display(),
+            namespace.name,
+            namespace.namespaces[0].name
+        ));
+    }
+    let assembly = output_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| format!("invalid output path `{}`", output_path.display()))?
+        .to_string();
+
+    let files = read_files(references)?;
+    let index = Index::new(files);
+    let files = read_files(references)?;
+    let mut out = writer::File::new(&assembly);
+    out.set_reference(Index::new(files));
+    // WinRT metadata names the module after the `.winmd` file; C++/WinRT rejects a
+    // file whose name does not match the Module row.
+    let module = output_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{assembly}.winmd"));
+    out.module_name(&module);
+
+    let mut emitter = Emitter {
+        out,
+        namespace,
+        namespace_name: &namespace.name,
+        index,
+        typedefs: namespace
+            .typedefs
+            .iter()
+            .map(|typedef| (typedef.name.as_str(), &typedef.ty))
+            .collect(),
+    };
+    emitter.emit()?;
+
+    std::fs::write(output_path, emitter.out.into_stream())
+        .map_err(|error| format!("cannot write `{}`: {error}", output_path.display()))
+}
+
+fn read_files(paths: &[PathBuf]) -> Result<Vec<metadata::reader::File>, String> {
+    paths
+        .iter()
+        .map(|path| {
+            metadata::reader::File::read(path)
+                .ok_or_else(|| format!("cannot read reference metadata `{}`", path.display()))
+        })
+        .collect()
+}
+
+struct Emitter<'a> {
+    out: writer::File,
+    namespace: &'a idl::Namespace,
+    namespace_name: &'a str,
+    index: Index,
+    typedefs: HashMap<&'a str, &'a TypeSpec>,
+}
+
+/// The signature-relevant part of a method, kept for GUID derivation.
+type GuidMethod = (String, Vec<metadata::Type>, Vec<bool>, metadata::Type);
+
+impl Emitter<'_> {
+    fn emit(&mut self) -> Result<(), String> {
+        self.check_duplicate_types()?;
+
+        // Delegates first: interfaces and classes below may reference them.
+        let delegates = self.namespace.delegates.clone();
+        for delegate in &delegates {
+            self.delegate(delegate)?;
+        }
+        let enums = self.namespace.enums.clone();
+        for value in &enums {
+            self.enum_type(value)?;
+        }
+        let structs = self.namespace.structs.clone();
+        for value in &structs {
+            self.struct_type(value)?;
+        }
+        let interfaces = self.namespace.interfaces.clone();
+        for interface in &interfaces {
+            self.declared_interface(interface)?;
+        }
+        let classes = self.namespace.classes.clone();
+        for class in &classes {
+            self.class(class)?;
+        }
+        Ok(())
+    }
+
+    /// Metadata has no overloading of type names. `#if` branches that the parser treats
+    /// as trivia can otherwise declare the same runtimeclass twice.
+    fn check_duplicate_types(&self) -> Result<(), String> {
+        let mut names = std::collections::HashSet::new();
+        let declarations = self
+            .namespace
+            .classes
+            .iter()
+            .map(|value| value.name.as_str())
+            .chain(
+                self.namespace
+                    .delegates
+                    .iter()
+                    .map(|value| value.name.as_str()),
+            )
+            .chain(
+                self.namespace
+                    .interfaces
+                    .iter()
+                    .map(|value| value.name.as_str()),
+            )
+            .chain(self.namespace.enums.iter().map(|value| value.name.as_str()))
+            .chain(
+                self.namespace
+                    .structs
+                    .iter()
+                    .map(|value| value.name.as_str()),
+            )
+            .chain(
+                self.namespace
+                    .typedefs
+                    .iter()
+                    .map(|value| value.name.as_str()),
+            );
+        for name in declarations {
+            if !names.insert(name) {
+                return Err(format!(
+                    "type `{name}` is declared more than once in namespace `{}`",
+                    self.namespace_name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    // --- types ------------------------------------------------------------------
+
+    fn resolve(&self, spec: &TypeSpec) -> Result<metadata::Type, String> {
+        self.resolve_at(spec, 0)
+    }
+
+    fn resolve_at(&self, spec: &TypeSpec, depth: usize) -> Result<metadata::Type, String> {
+        if depth > 64 {
+            return Err(format!("type `{}` is recursively defined", spec.name));
+        }
+        if spec.array {
+            let element = TypeSpec {
+                array: false,
+                ..spec.clone()
+            };
+            let element = self.resolve_at(&element, depth + 1)?;
+            return Ok(metadata::Type::Array(Box::new(element)));
+        }
+
+        if let Some(underlying) = self.typedef(&spec.name) {
+            if !spec.generics.is_empty() {
+                return Err(format!("typedef `{}` takes no type arguments", spec.name));
+            }
+            return self.resolve_at(underlying, depth + 1);
+        }
+
+        use metadata::Type;
+        let generics: Vec<Type> = spec
+            .generics
+            .iter()
+            .map(|generic| self.resolve_at(generic, depth + 1))
+            .collect::<Result<_, _>>()?;
+        let builtin = match spec.name.as_str() {
+            "Void" | "void" => Some(Type::Void),
+            "Boolean" | "bool" => Some(Type::Bool),
+            "Int8" => Some(Type::I8),
+            "UInt8" => Some(Type::U8),
+            "Int16" => Some(Type::I16),
+            "UInt16" => Some(Type::U16),
+            "Int32" => Some(Type::I32),
+            "UInt32" => Some(Type::U32),
+            "Int64" => Some(Type::I64),
+            "UInt64" => Some(Type::U64),
+            "Single" => Some(Type::F32),
+            "Double" => Some(Type::F64),
+            "Char" | "Char16" => Some(Type::Char),
+            "String" => Some(Type::String),
+            "Object" | "IInspectable" => Some(Type::Object),
+            "HResult" => Some(Type::I32),
+            "Guid" => Some(Type::value_named("System", "Guid")),
+            _ => None,
+        };
+        if let Some(builtin) = builtin {
+            if !generics.is_empty() {
+                return Err(format!("`{}` cannot take type arguments", spec.name));
+            }
+            return Ok(builtin);
+        }
+
+        let (namespace, name) = self.split_name(&spec.name);
+        if namespace == self.namespace_name {
+            if !generics.is_empty() {
+                return Err(format!(
+                    "`{}` is a local generic type; generic WinRT types are not emitted yet",
+                    spec.name
+                ));
+            }
+            let type_name = metadata::TypeName {
+                namespace,
+                name: name.clone(),
+                generics,
+            };
+            return Ok(match self.local_category(&name) {
+                Some(TypeCategory::Struct | TypeCategory::Enum) => Type::ValueName(type_name),
+                Some(_) => Type::ClassName(type_name),
+                None => {
+                    return Err(format!(
+                        "type `{}` is not declared in namespace `{}`",
+                        spec.name, self.namespace_name
+                    ))
+                }
+            });
+        }
+
+        let category = self
+            .index
+            .get(&namespace, &name)
+            .next()
+            .map(|def| def.category())
+            .ok_or_else(|| format!("type `{}` is not in the reference metadata", spec.name))?;
+        let type_name = metadata::TypeName {
+            namespace,
+            name,
+            generics,
+        };
+        Ok(match category {
+            TypeCategory::Struct | TypeCategory::Enum => Type::ValueName(type_name),
+            _ => Type::ClassName(type_name),
+        })
+    }
+
+    /// Resolves a type that must name a class or interface (bases and `extends` lists).
+    fn resolve_category(
+        &self,
+        spec: &TypeSpec,
+    ) -> Result<(metadata::TypeName, TypeCategory), String> {
+        if spec.array || !spec.generics.is_empty() {
+            return Err(format!(
+                "`{}` is not a non-generic class or interface",
+                spec.name
+            ));
+        }
+        if let Some(underlying) = self.typedef(&spec.name) {
+            return self.resolve_category(underlying);
+        }
+        if spec.name == "System.Object" {
+            return Ok((
+                metadata::TypeName::named("System", "Object"),
+                TypeCategory::Class,
+            ));
+        }
+        let (namespace, name) = self.split_name(&spec.name);
+        let category = if namespace == self.namespace_name {
+            self.local_category(&name)
+                .ok_or_else(|| format!("type `{}` is not declared", spec.name))?
+        } else {
+            self.index
+                .get(&namespace, &name)
+                .next()
+                .map(|def| def.category())
+                .ok_or_else(|| format!("type `{}` is not in the reference metadata", spec.name))?
+        };
+        Ok((
+            metadata::TypeName {
+                namespace,
+                name,
+                generics: Vec::new(),
+            },
+            category,
+        ))
+    }
+
+    fn split_name(&self, name: &str) -> (String, String) {
+        match name.rsplit_once('.') {
+            Some((namespace, name)) => (namespace.to_string(), name.to_string()),
+            None => (self.namespace_name.to_string(), name.to_string()),
+        }
+    }
+
+    fn typedef(&self, name: &str) -> Option<&TypeSpec> {
+        let local = name
+            .strip_prefix(self.namespace_name)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .unwrap_or(name);
+        if local.contains('.') {
+            return None;
+        }
+        self.typedefs.get(local).copied()
+    }
+
+    fn local_category(&self, name: &str) -> Option<TypeCategory> {
+        if self
+            .namespace
+            .interfaces
+            .iter()
+            .any(|value| value.name == name)
+        {
+            Some(TypeCategory::Interface)
+        } else if self
+            .namespace
+            .classes
+            .iter()
+            .any(|value| value.name == name)
+        {
+            Some(TypeCategory::Class)
+        } else if self
+            .namespace
+            .delegates
+            .iter()
+            .any(|value| value.name == name)
+        {
+            Some(TypeCategory::Delegate)
+        } else if self
+            .namespace
+            .structs
+            .iter()
+            .any(|value| value.name == name)
+        {
+            Some(TypeCategory::Struct)
+        } else if self.namespace.enums.iter().any(|value| value.name == name) {
+            Some(TypeCategory::Enum)
+        } else {
+            None
+        }
+    }
+
+    fn type_name(&self, name: &str) -> metadata::TypeName {
+        metadata::TypeName {
+            namespace: self.namespace_name.to_string(),
+            name: name.to_string(),
+            generics: vec![],
+        }
+    }
+
+    fn system_type(&self) -> metadata::Type {
+        metadata::Type::class_named("System", "Type")
+    }
+
+    fn event_token(&self) -> metadata::Type {
+        metadata::Type::value_named("Windows.Foundation", "EventRegistrationToken")
+    }
+
+    // --- attributes -------------------------------------------------------------
+
+    fn attr(
+        &mut self,
+        target: writer::HasAttribute,
+        name: &str,
+        types: &[metadata::Type],
+        values: Vec<(String, metadata::Value)>,
+    ) {
+        let typeref = self
+            .out
+            .TypeRef("Windows.Foundation.Metadata", &format!("{name}Attribute"));
+        let signature = metadata::Signature {
+            flags: metadata::MethodCallAttributes::HASTHIS,
+            return_type: metadata::Type::Void,
+            types: types.to_vec(),
+        };
+        let ctor = self.out.MemberRef(
+            ".ctor",
+            &signature,
+            writer::MemberRefParent::TypeRef(typeref),
+        );
+        self.out
+            .Attribute(target, writer::AttributeType::MemberRef(ctor), &values);
+    }
+
+    fn attr_version(&mut self, target: writer::HasAttribute) {
+        self.attr(
+            target,
+            "Version",
+            &[metadata::Type::U32],
+            vec![(String::new(), metadata::Value::U32(VERSION))],
+        );
+    }
+
+    fn attr_threading(&mut self, target: writer::HasAttribute) {
+        let ty = metadata::Type::value_named("Windows.Foundation.Metadata", "ThreadingModel");
+        if let metadata::Type::ValueName(tn) = &ty {
+            self.attr(
+                target,
+                "Threading",
+                std::slice::from_ref(&ty),
+                vec![(
+                    String::new(),
+                    metadata::Value::EnumValue(
+                        tn.clone(),
+                        Box::new(metadata::Value::I32(THREADING_BOTH)),
+                    ),
+                )],
+            );
+        }
+    }
+
+    fn attr_marshaling(&mut self, target: writer::HasAttribute) {
+        let ty = metadata::Type::value_named("Windows.Foundation.Metadata", "MarshalingType");
+        if let metadata::Type::ValueName(tn) = &ty {
+            self.attr(
+                target,
+                "MarshalingBehavior",
+                std::slice::from_ref(&ty),
+                vec![(
+                    String::new(),
+                    metadata::Value::EnumValue(
+                        tn.clone(),
+                        Box::new(metadata::Value::I32(MARSHALING_AGILE)),
+                    ),
+                )],
+            );
+        }
+    }
+
+    fn attr_activatable(&mut self, target: writer::HasAttribute) {
+        self.attr(
+            target,
+            "Activatable",
+            &[metadata::Type::U32],
+            vec![(String::new(), metadata::Value::U32(VERSION))],
+        );
+    }
+
+    fn attr_activatable_factory(
+        &mut self,
+        target: writer::HasAttribute,
+        factory: &metadata::TypeName,
+    ) {
+        self.attr(
+            target,
+            "Activatable",
+            &[self.system_type(), metadata::Type::U32],
+            vec![
+                (String::new(), metadata::Value::TypeName(factory.clone())),
+                (String::new(), metadata::Value::U32(VERSION)),
+            ],
+        );
+    }
+
+    fn attr_statics(&mut self, target: writer::HasAttribute, statics: &metadata::TypeName) {
+        self.attr(
+            target,
+            "Static",
+            &[self.system_type(), metadata::Type::U32],
+            vec![
+                (String::new(), metadata::Value::TypeName(statics.clone())),
+                (String::new(), metadata::Value::U32(VERSION)),
+            ],
+        );
+    }
+
+    fn attr_exclusive_to(&mut self, target: writer::HasAttribute, class: &str) {
+        let name = self.type_name(class);
+        self.attr(
+            target,
+            "ExclusiveTo",
+            &[self.system_type()],
+            vec![(String::new(), metadata::Value::TypeName(name))],
+        );
+    }
+
+    // --- IDL attributes (including `Type`-valued fields) ------------------------
+
+    fn apply_attributes(
+        &mut self,
+        target: writer::HasAttribute,
+        attrs: &[Attribute],
+    ) -> Result<(), String> {
+        for attr in attrs {
+            self.apply_attribute(target, attr)?;
+        }
+        Ok(())
+    }
+
+    fn apply_attribute(
+        &mut self,
+        target: writer::HasAttribute,
+        attr: &Attribute,
+    ) -> Result<(), String> {
+        // `[uuid]` and the synthesized-interface naming attributes are MIDL control
+        // attributes, not custom metadata attributes. They are handled separately.
+        if is_metadata_control_attribute(attr) {
+            return Ok(());
+        }
+        let (namespace, name, candidates, fields) = {
+            let def = self.find_attribute(&attr.name).ok_or_else(|| {
+                format!("attribute `{}` is not in the reference metadata", attr.name)
+            })?;
+            let namespace = def.namespace().to_string();
+            let name = def.name().to_string();
+            let candidates: Vec<Vec<metadata::Type>> = def
+                .methods()
+                .filter(|method| {
+                    method.name() == ".ctor"
+                        && method.signature(&[]).types.len() == attr.positional.len()
+                })
+                .map(|method| method.signature(&[]).types)
+                .collect();
+            let mut fields = Vec::new();
+            for field in def.fields() {
+                if field.flags().contains(metadata::FieldAttributes::Public) {
+                    fields.push((field.name().to_string(), field.ty()));
+                }
+            }
+            (namespace, name, candidates, fields)
+        };
+        if candidates.is_empty() {
+            return Err(format!(
+                "attribute `{}` has no constructor with {} argument(s)",
+                attr.name,
+                attr.positional.len()
+            ));
+        }
+
+        // Overloads can have the same arity (for example
+        // `ContractVersionAttribute(String, UInt32)` and
+        // `ContractVersionAttribute(System.Type, UInt32)`); pick the first constructor
+        // whose parameter types accept the written arguments.
+        let mut last_error = None;
+        let mut selected = None;
+        for params in candidates {
+            match self.attribute_values(attr, &params, &fields) {
+                Ok(values) => {
+                    selected = Some((params, values));
+                    break;
+                }
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let Some((params, values)) = selected else {
+            return Err(last_error.unwrap_or_else(|| {
+                format!("attribute `{}` has no usable constructor", attr.name)
+            }));
+        };
+
+        let typeref = self.out.TypeRef(&namespace, &name);
+        let signature = metadata::Signature {
+            flags: metadata::MethodCallAttributes::HASTHIS,
+            return_type: metadata::Type::Void,
+            types: params,
+        };
+        let ctor = self.out.MemberRef(
+            ".ctor",
+            &signature,
+            writer::MemberRefParent::TypeRef(typeref),
+        );
+        self.out
+            .Attribute(target, writer::AttributeType::MemberRef(ctor), &values);
+        Ok(())
+    }
+
+    fn attribute_values(
+        &self,
+        attr: &Attribute,
+        params: &[metadata::Type],
+        fields: &[(String, metadata::Type)],
+    ) -> Result<Vec<(String, metadata::Value)>, String> {
+        let mut values = Vec::new();
+        for (param, arg) in params.iter().zip(&attr.positional) {
+            values.push((String::new(), self.attribute_value(param, arg)?));
+        }
+        for (field_name, arg) in &attr.named {
+            let (_, field_ty) = fields
+                .iter()
+                .find(|(name, _)| name == field_name)
+                .ok_or_else(|| {
+                    format!(
+                        "attribute `{}` has no public field `{field_name}`",
+                        attr.name
+                    )
+                })?;
+            values.push((field_name.clone(), self.attribute_value(field_ty, arg)?));
+        }
+        Ok(values)
+    }
+
+    fn find_attribute(&self, name: &str) -> Option<metadata::reader::TypeDef<'_>> {
+        let (namespace, base) = match name.rsplit_once('.') {
+            Some((namespace, base)) => (Some(namespace), base),
+            None => (None, name),
+        };
+        let mut names = vec![format!("{base}Attribute")];
+        let mut capitalized = base.to_string();
+        if let Some(first) = capitalized.get_mut(0..1) {
+            first.make_ascii_uppercase();
+            names.push(format!("{capitalized}Attribute"));
+        }
+        // MIDL 3 spellings that do not just capitalize the metadata attribute name.
+        if let Some(mapped) = match base.to_ascii_lowercase().as_str() {
+            "noexcept" => Some("NoExceptionAttribute"),
+            "webhosthidden" => Some("WebHostHiddenAttribute"),
+            "uuid" => Some("GuidAttribute"),
+            "contract" => Some("ContractVersionAttribute"),
+            "contractversion" => Some("ContractVersionAttribute"),
+            "default" => Some("DefaultAttribute"),
+            "deprecated" => Some("DeprecatedAttribute"),
+            "flags" => Some("FlagsAttribute"),
+            _ => None,
+        } {
+            names.insert(0, mapped.to_string());
+        }
+        if let Some(namespace) = namespace {
+            return names
+                .into_iter()
+                .find_map(|name| self.index.get(namespace, &name).next());
+        }
+        for namespace in [
+            "Microsoft.UI.Xaml",
+            "Windows.Foundation.Metadata",
+            "Microsoft.UI.Xaml.Markup",
+            "System",
+        ] {
+            for name in &names {
+                if let Some(def) = self.index.get(namespace, name).next() {
+                    return Some(def);
+                }
+            }
+        }
+        None
+    }
+
+    fn attribute_value(
+        &self,
+        ty: &metadata::Type,
+        arg: &AttrArg,
+    ) -> Result<metadata::Value, String> {
+        match (ty, arg) {
+            (metadata::Type::ClassName(tn), AttrArg::Path(spec)) if tn == ("System", "Type") => {
+                let (namespace, name) = self.split_name(&spec.name);
+                if namespace == self.namespace_name {
+                    if self.local_category(&name).is_none() {
+                        return Err(format!("attribute type `{}` is not declared", spec.name));
+                    }
+                } else if self.index.get(&namespace, &name).next().is_none() {
+                    return Err(format!(
+                        "attribute type `{}` is not in the reference metadata",
+                        spec.name
+                    ));
+                }
+                Ok(metadata::Value::TypeName(metadata::TypeName {
+                    namespace,
+                    name,
+                    generics: Vec::new(),
+                }))
+            }
+            (metadata::Type::String, AttrArg::Str(value)) => {
+                Ok(metadata::Value::Utf8(value.clone()))
+            }
+            // MIDL writes contract names unquoted: `[contract(MyContract, 1.0)]`.
+            (metadata::Type::String, AttrArg::Path(value)) => Ok(metadata::Value::Utf8(
+                value
+                    .name
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(&value.name)
+                    .to_string(),
+            )),
+            (metadata::Type::ValueName(tn), AttrArg::Num(value)) => Ok(metadata::Value::EnumValue(
+                tn.clone(),
+                Box::new(metadata::Value::I32(*value as i32)),
+            )),
+            (metadata::Type::ValueName(tn), AttrArg::Path(spec)) => {
+                let variant = spec
+                    .name
+                    .rsplit_once('.')
+                    .map(|(_, variant)| variant)
+                    .unwrap_or(&spec.name);
+                let def = self
+                    .index
+                    .get(&tn.namespace, &tn.name)
+                    .next()
+                    .ok_or_else(|| {
+                        format!(
+                            "enum `{}.{}` is not in the reference metadata",
+                            tn.namespace, tn.name
+                        )
+                    })?;
+                let field = def
+                    .fields()
+                    .find(|field| {
+                        field.name() == variant
+                            && field.flags().contains(metadata::FieldAttributes::Literal)
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "`{}` is not a variant of `{}.{}`",
+                            variant, tn.namespace, tn.name
+                        )
+                    })?;
+                let value = field
+                    .constant()
+                    .ok_or_else(|| "enum variant has no constant".to_string())?
+                    .value();
+                let value = match value {
+                    metadata::Value::I32(value) => value,
+                    metadata::Value::U32(value) => value as i32,
+                    other => return Err(format!("unsupported enum variant value {other:?}")),
+                };
+                Ok(metadata::Value::EnumValue(
+                    tn.clone(),
+                    Box::new(metadata::Value::I32(value)),
+                ))
+            }
+            (metadata::Type::I8, AttrArg::Num(value)) => Ok(metadata::Value::I8(*value as i8)),
+            (metadata::Type::U8, AttrArg::Num(value)) => Ok(metadata::Value::U8(*value as u8)),
+            (metadata::Type::I16, AttrArg::Num(value)) => Ok(metadata::Value::I16(*value as i16)),
+            (metadata::Type::U16, AttrArg::Num(value)) => Ok(metadata::Value::U16(*value as u16)),
+            (metadata::Type::I32, AttrArg::Num(value)) => Ok(metadata::Value::I32(*value as i32)),
+            (metadata::Type::U32, AttrArg::Num(value)) => Ok(metadata::Value::U32(*value as u32)),
+            // Contract versions are written as `major.minor`; metadata packs them as
+            // `major << 16 | minor` (`[contract(..., 1.0)]` -> 0x0001_0000).
+            (metadata::Type::U32, AttrArg::Float(value)) => {
+                let major = value.trunc();
+                let minor = (value.fract() * 10.0).round();
+                if *value < 0.0 || !(0.0..=9.0).contains(&minor) {
+                    return Err(format!("invalid contract version `{value}`"));
+                }
+                Ok(metadata::Value::U32(((major as u32) << 16) | minor as u32))
+            }
+            (metadata::Type::I64, AttrArg::Num(value)) => Ok(metadata::Value::I64(*value)),
+            (metadata::Type::U64, AttrArg::Num(value)) => Ok(metadata::Value::U64(*value as u64)),
+            (metadata::Type::F32, AttrArg::Float(value)) => Ok(metadata::Value::F32(*value as f32)),
+            (metadata::Type::F64, AttrArg::Float(value)) => Ok(metadata::Value::F64(*value)),
+            (metadata::Type::F64, AttrArg::Num(value)) => Ok(metadata::Value::F64(*value as f64)),
+            (metadata::Type::Bool, AttrArg::Bool(value)) => Ok(metadata::Value::Bool(*value)),
+            (metadata::Type::Bool, AttrArg::Num(value)) => Ok(metadata::Value::Bool(*value != 0)),
+            _ => Err(format!(
+                "unsupported attribute argument {arg:?} for type {ty:?}"
+            )),
+        }
+    }
+
+    // --- members ----------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    fn property(
+        &mut self,
+        name: &str,
+        ty: &metadata::Type,
+        get: bool,
+        set: bool,
+        noexcept: bool,
+        flags: metadata::MethodAttributes,
+        signature_flags: metadata::MethodCallAttributes,
+    ) -> Result<writer::Property, String> {
+        let mut getter = None;
+        let mut setter = None;
+        if get {
+            let method = self.out.MethodDef(
+                &format!("get_{name}"),
+                &metadata::Signature {
+                    flags: signature_flags,
+                    return_type: ty.clone(),
+                    types: vec![],
+                },
+                flags,
+                method_impl_flags(),
+            );
+            if noexcept {
+                self.attr(
+                    writer::HasAttribute::MethodDef(method),
+                    "NoException",
+                    &[],
+                    vec![],
+                );
+            }
+            getter = Some(method);
+        }
+        if set {
+            let method = self.out.MethodDef(
+                &format!("put_{name}"),
+                &metadata::Signature {
+                    flags: signature_flags,
+                    return_type: metadata::Type::Void,
+                    types: vec![ty.clone()],
+                },
+                flags,
+                method_impl_flags(),
+            );
+            if noexcept {
+                self.attr(
+                    writer::HasAttribute::MethodDef(method),
+                    "NoException",
+                    &[],
+                    vec![],
+                );
+            }
+            self.out.Param("value", 1, metadata::ParamAttributes::In);
+            setter = Some(method);
+        }
+        let property = self.out.Property(name, ty);
+        if let Some(getter) = getter {
+            self.out.MethodSemantics(
+                0x0002, // getter
+                getter,
+                writer::HasSemantics::Property(property),
+            );
+        }
+        if let Some(setter) = setter {
+            self.out.MethodSemantics(
+                0x0001, // setter
+                setter,
+                writer::HasSemantics::Property(property),
+            );
+        }
+        // `noexcept` describes the accessors: midlrt writes `NoExceptionAttribute` on both
+        // the getter/setter methods and the property rows. windows-metadata has no Property
+        // attribute parent, so the mirror writes the method rows, which is what bindgen and
+        // the projections read.
+        Ok(property)
+    }
+
+    fn event(
+        &mut self,
+        name: &str,
+        handler: &metadata::Type,
+        flags: metadata::MethodAttributes,
+        signature_flags: metadata::MethodCallAttributes,
+    ) -> Result<writer::Event, String> {
+        let token = self.event_token();
+        let add = self.out.MethodDef(
+            &format!("add_{name}"),
+            &metadata::Signature {
+                flags: signature_flags,
+                return_type: token.clone(),
+                types: vec![handler.clone()],
+            },
+            flags,
+            method_impl_flags(),
+        );
+        self.out.Param("handler", 1, metadata::ParamAttributes::In);
+        let remove = self.out.MethodDef(
+            &format!("remove_{name}"),
+            &metadata::Signature {
+                flags: signature_flags,
+                return_type: metadata::Type::Void,
+                types: vec![token.clone()],
+            },
+            flags,
+            method_impl_flags(),
+        );
+        self.out.Param("token", 1, metadata::ParamAttributes::In);
+        let event = self.out.Event(name, handler);
+        self.out.MethodSemantics(
+            0x0008, // add
+            add,
+            writer::HasSemantics::Event(event),
+        );
+        self.out.MethodSemantics(
+            0x0010, // remove
+            remove,
+            writer::HasSemantics::Event(event),
+        );
+        // As with properties, the writer has no Event attribute parent.
+        Ok(event)
+    }
+
+    fn method(
+        &mut self,
+        name: &str,
+        ret: &TypeSpec,
+        params: &[Param],
+        flags: metadata::MethodAttributes,
+        signature_flags: metadata::MethodCallAttributes,
+        attrs: &[Attribute],
+    ) -> Result<GuidMethod, String> {
+        let ret = self.resolve(ret)?;
+        let types: Vec<metadata::Type> = params
+            .iter()
+            .map(|param| {
+                if param.is_ref {
+                    Err(format!(
+                        "method `{name}` uses a `ref` parameter; WinRT metadata only supports `out`"
+                    ))
+                } else {
+                    self.resolve(&param.ty)
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        let out_flags: Vec<bool> = params.iter().map(|param| param.out).collect();
+        let method = self.out.MethodDef(
+            name,
+            &metadata::Signature {
+                flags: signature_flags,
+                return_type: ret.clone(),
+                types: types.clone(),
+            },
+            flags,
+            method_impl_flags(),
+        );
+        for (index, param) in params.iter().enumerate() {
+            let mut param_flags = metadata::ParamAttributes::default();
+            if param.out {
+                param_flags |= metadata::ParamAttributes::Out;
+            } else {
+                param_flags |= metadata::ParamAttributes::In;
+            }
+            let param_row = self.out.Param(&param.name, (index + 1) as u16, param_flags);
+            self.apply_attributes(writer::HasAttribute::Param(param_row), &param.attrs)?;
+        }
+        self.apply_attributes(writer::HasAttribute::MethodDef(method), attrs)?;
+        Ok((name.to_string(), types, out_flags, ret))
+    }
+
+    // --- declarations -----------------------------------------------------------
+
+    fn delegate(&mut self, delegate: &Delegate) -> Result<(), String> {
+        let base = self.out.TypeRef("System", "MulticastDelegate");
+        let ty = self.out.TypeDef(
+            self.namespace_name,
+            &delegate.name,
+            writer::TypeDefOrRef::TypeRef(base),
+            metadata::TypeAttributes::Public
+                | metadata::TypeAttributes::Sealed
+                | metadata::TypeAttributes::WindowsRuntime,
+        );
+        let explicit_guid = explicit_guid(&delegate.attrs)?;
+        self.attr_version(writer::HasAttribute::TypeDef(ty));
+        self.apply_attributes(writer::HasAttribute::TypeDef(ty), &delegate.attrs)?;
+
+        let ret = self.resolve(&delegate.ret)?;
+        let params: Vec<metadata::Type> = delegate
+            .params
+            .iter()
+            .map(|param| {
+                if param.is_ref {
+                    Err("delegate parameters cannot use `ref`".to_string())
+                } else {
+                    self.resolve(&param.ty)
+                }
+            })
+            .collect::<Result<_, _>>()?;
+
+        let out_flags: Vec<bool> = delegate.params.iter().map(|param| param.out).collect();
+        match explicit_guid {
+            Some((data1, data2, data3, data4)) => guid::emit(
+                &mut self.out,
+                writer::HasAttribute::TypeDef(ty),
+                data1,
+                data2,
+                data3,
+                data4,
+            ),
+            None => guid::derive(
+                &mut self.out,
+                writer::HasAttribute::TypeDef(ty),
+                self.namespace_name,
+                &delegate.name,
+                &[("Invoke", params.as_slice(), out_flags.as_slice(), &ret)],
+            ),
+        }
+
+        self.out.MethodDef(
+            "Invoke",
+            &metadata::Signature {
+                flags: metadata::MethodCallAttributes::default(),
+                return_type: ret,
+                types: params,
+            },
+            metadata::MethodAttributes::Public
+                | metadata::MethodAttributes::Virtual
+                | metadata::MethodAttributes::HideBySig
+                | metadata::MethodAttributes::NewSlot
+                | metadata::MethodAttributes::SpecialName,
+            metadata::MethodImplAttributes::Runtime,
+        );
+        for (index, param) in delegate.params.iter().enumerate() {
+            let mut flags = metadata::ParamAttributes::default();
+            if param.out {
+                flags |= metadata::ParamAttributes::Out;
+            } else {
+                flags |= metadata::ParamAttributes::In;
+            }
+            let param_row = self.out.Param(&param.name, (index + 1) as u16, flags);
+            self.apply_attributes(writer::HasAttribute::Param(param_row), &param.attrs)?;
+        }
+        Ok(())
+    }
+
+    fn enum_type(&mut self, value: &Enum) -> Result<(), String> {
+        let base = self.out.TypeRef("System", "Enum");
+        let ty = self.out.TypeDef(
+            self.namespace_name,
+            &value.name,
+            writer::TypeDefOrRef::TypeRef(base),
+            metadata::TypeAttributes::Public
+                | metadata::TypeAttributes::Sealed
+                | metadata::TypeAttributes::WindowsRuntime,
+        );
+        self.attr_version(writer::HasAttribute::TypeDef(ty));
+        self.apply_attributes(writer::HasAttribute::TypeDef(ty), &value.attrs)?;
+
+        self.out.Field(
+            "value__",
+            &metadata::Type::I32,
+            metadata::FieldAttributes::Public
+                | metadata::FieldAttributes::SpecialName
+                | metadata::FieldAttributes::RTSpecialName,
+        );
+
+        let mut values = Vec::new();
+        flatten_enum_values(&value.values, &mut values);
+        let mut next = 0i64;
+        for value in values {
+            let literal = value.value.unwrap_or(next);
+            next = literal.wrapping_add(1);
+            let literal = i32::try_from(literal)
+                .map_err(|_| format!("enum value `{}` does not fit in an Int32", value.name))?;
+            let field = self.out.Field(
+                &value.name,
+                &metadata::Type::I32,
+                metadata::FieldAttributes::Public
+                    | metadata::FieldAttributes::Static
+                    | metadata::FieldAttributes::Literal
+                    | metadata::FieldAttributes::HasDefault,
+            );
+            self.out.Constant(
+                writer::HasConstant::Field(field),
+                &metadata::Value::I32(literal),
+            );
+            self.apply_attributes(writer::HasAttribute::Field(field), &value.attrs)?;
+        }
+        Ok(())
+    }
+
+    fn struct_type(&mut self, value: &Struct) -> Result<(), String> {
+        let base = self.out.TypeRef("System", "ValueType");
+        let ty = self.out.TypeDef(
+            self.namespace_name,
+            &value.name,
+            writer::TypeDefOrRef::TypeRef(base),
+            metadata::TypeAttributes::Public
+                | metadata::TypeAttributes::Sealed
+                | metadata::TypeAttributes::SequentialLayout
+                | metadata::TypeAttributes::WindowsRuntime,
+        );
+        self.attr_version(writer::HasAttribute::TypeDef(ty));
+        self.apply_attributes(writer::HasAttribute::TypeDef(ty), &value.attrs)?;
+
+        for field in &value.fields {
+            if field.is_static {
+                return Err(format!(
+                    "struct `{}` has a static field; WinRT structs only support instance fields",
+                    value.name
+                ));
+            }
+            let field_ty = self.resolve(&field.ty)?;
+            let row = self
+                .out
+                .Field(&field.name, &field_ty, metadata::FieldAttributes::Public);
+            self.apply_attributes(writer::HasAttribute::Field(row), &field.attrs)?;
+        }
+        Ok(())
+    }
+
+    fn declared_interface(&mut self, interface: &Interface) -> Result<(), String> {
+        let ty = self.out.TypeDef(
+            self.namespace_name,
+            &interface.name,
+            writer::TypeDefOrRef::default(),
+            metadata::TypeAttributes::Interface
+                | metadata::TypeAttributes::Abstract
+                | metadata::TypeAttributes::Import
+                | metadata::TypeAttributes::WindowsRuntime,
+        );
+        let target = writer::HasAttribute::TypeDef(ty);
+        let explicit_guid = explicit_guid(&interface.attrs)?;
+        self.attr_version(target);
+        self.apply_attributes(target, &interface.attrs)?;
+
+        for extends in &interface.extends {
+            let (name, category) = self.resolve_category(&extends.ty)?;
+            if category != TypeCategory::Interface {
+                return Err(format!(
+                    "interface `{}` extends `{}`, which is not an interface",
+                    interface.name, extends.ty.name
+                ));
+            }
+            // Every WinRT interface implicitly derives from `IInspectable`; metadata
+            // records only explicit WinRT interface inheritance.
+            if name.namespace == "Windows.Foundation" && name.name == "IInspectable" {
+                continue;
+            }
+            self.out.InterfaceImpl(ty, &metadata::Type::ClassName(name));
+        }
+        // `requires` is a semantic declaration that implementers must also implement the
+        // required interface; it is not metadata inheritance, so it emits no row. It is
+        // still validated here.
+        for requires in &interface.requires {
+            let (_, category) = self.resolve_category(&requires.ty)?;
+            if category != TypeCategory::Interface {
+                return Err(format!(
+                    "interface `{}` requires `{}`, which is not an interface",
+                    interface.name, requires.ty.name
+                ));
+            }
+        }
+
+        let members: Vec<&Member> = interface.members.iter().collect();
+        let mut methods = Vec::new();
+        self.interface_members(ty, &members, false, &mut methods)?;
+        let refs: Vec<(&str, &[metadata::Type], &[bool], &metadata::Type)> = methods
+            .iter()
+            .map(|(name, types, outs, ret)| (name.as_str(), types.as_slice(), outs.as_slice(), ret))
+            .collect();
+        match explicit_guid {
+            Some((data1, data2, data3, data4)) => {
+                guid::emit(&mut self.out, target, data1, data2, data3, data4)
+            }
+            None => guid::derive(
+                &mut self.out,
+                target,
+                self.namespace_name,
+                &interface.name,
+                &refs,
+            ),
+        }
+        Ok(())
+    }
+
+    fn class(&mut self, class: &Class) -> Result<(), String> {
+        let default_interface_attr =
+            named_interface(&class.attrs, "interface_name", self.namespace_name)?;
+        let statics_interface_attr =
+            named_interface(&class.attrs, "static_name", self.namespace_name)?;
+        let factory_interface_attr =
+            named_interface(&class.attrs, "constructor_name", self.namespace_name)?;
+
+        let mut collected = CollectedMembers::default();
+        collect_members(&class.members, self.namespace_name, &mut collected)?;
+        let members = collected.all;
+        let instance_members = collected.instance;
+        let has_default_statics = !collected.statics.is_empty() || statics_interface_attr.is_some();
+
+        let public_ctors: Vec<&Ctor> = class.ctors.iter().filter(|ctor| !ctor.protected).collect();
+        let default_ctor = public_ctors.iter().any(|ctor| ctor.params.is_empty());
+        let parameterized: Vec<&Ctor> = public_ctors
+            .iter()
+            .copied()
+            .filter(|ctor| !ctor.params.is_empty())
+            .collect();
+        let has_factory = !parameterized.is_empty();
+        if factory_interface_attr.is_some() && !has_factory {
+            return Err(format!(
+                "`constructor_name` on runtimeclass `{}` requires at least one public parameterized constructor (protected/composable constructors are not supported yet)",
+                class.name
+            ));
+        }
+
+        if class.is_static {
+            if class.unsealed {
+                return Err(format!(
+                    "static runtimeclass `{}` cannot be unsealed",
+                    class.name
+                ));
+            }
+            if !class.ctors.is_empty() {
+                return Err(format!(
+                    "static runtimeclass `{}` cannot declare constructors",
+                    class.name
+                ));
+            }
+            if !class.extends.is_empty() {
+                return Err(format!(
+                    "static runtimeclass `{}` cannot extend a class or implement interfaces",
+                    class.name
+                ));
+            }
+            if !instance_members.is_empty() || !collected.instance_groups.is_empty() {
+                return Err(format!(
+                    "static runtimeclass `{}` can only declare static members",
+                    class.name
+                ));
+            }
+            if default_interface_attr.is_some() {
+                return Err(format!(
+                    "static runtimeclass `{}` cannot declare `interface_name`",
+                    class.name
+                ));
+            }
+        }
+
+        // A runtimeclass whose declared "base" is an interface uses that interface as its
+        // default interface instead of the synthesized `I{Class}` (MIDL3's
+        // `runtimeclass X : ISomething`). Everything else derives from a class.
+        let mut base_class = None;
+        let mut interfaces = Vec::new();
+        for extends in &class.extends {
+            let (name, category) = self.resolve_category(&extends.ty)?;
+            match category {
+                TypeCategory::Interface => interfaces.push(name),
+                TypeCategory::Class => {
+                    if base_class.is_some() {
+                        return Err(format!(
+                            "runtimeclass `{}` has more than one base class",
+                            class.name
+                        ));
+                    }
+                    base_class = Some(name);
+                }
+                _ => {
+                    return Err(format!(
+                        "runtimeclass `{}` extends `{}`, which is not a class or interface",
+                        class.name, extends.ty.name
+                    ))
+                }
+            }
+        }
+        let external_default = if base_class.is_none() && !interfaces.is_empty() {
+            Some(interfaces.remove(0))
+        } else {
+            None
+        };
+        if external_default.is_some() && !instance_members.is_empty() {
+            return Err(format!(
+                "runtimeclass `{}` uses an external default interface and therefore cannot declare instance members",
+                class.name
+            ));
+        }
+        if external_default.is_some() && default_interface_attr.is_some() {
+            return Err(format!(
+                "runtimeclass `{}` uses an external default interface and cannot also specify `interface_name`",
+                class.name
+            ));
+        }
+
+        let default_interface = default_interface_attr.unwrap_or_else(|| {
+            GeneratedInterface::local(self.namespace_name, format!("I{}", class.name))
+        });
+        let statics_interface = statics_interface_attr.unwrap_or_else(|| {
+            GeneratedInterface::local(self.namespace_name, format!("I{}Statics", class.name))
+        });
+        let factory_interface = factory_interface_attr.unwrap_or_else(|| {
+            GeneratedInterface::local(self.namespace_name, format!("I{}Factory", class.name))
+        });
+
+        if !class.is_static && external_default.is_none() {
+            self.interface(class, &default_interface, false, &instance_members)?;
+        }
+        for (spec, group) in &collected.instance_groups {
+            self.interface(class, spec, false, group)?;
+        }
+        if has_default_statics {
+            self.interface(class, &statics_interface, true, &collected.statics)?;
+        }
+        for (spec, group) in &collected.static_groups {
+            self.interface(class, spec, true, group)?;
+        }
+        if has_factory {
+            self.factory_interface(class, &factory_interface, &parameterized)?;
+        }
+
+        // The runtimeclass itself. A class with an external default interface still
+        // derives from `System.Object`; the interface is recorded below.
+        let base = match &base_class {
+            Some(name) => {
+                writer::TypeDefOrRef::TypeRef(self.out.TypeRef(&name.namespace, &name.name))
+            }
+            None => writer::TypeDefOrRef::TypeRef(self.out.TypeRef("System", "Object")),
+        };
+        let mut flags = metadata::TypeAttributes::Public | metadata::TypeAttributes::WindowsRuntime;
+        if class.is_static {
+            // A static runtimeclass is a sealed, abstract statics container.
+            flags |= metadata::TypeAttributes::Abstract;
+        }
+        if class.is_static || !class.unsealed {
+            flags |= metadata::TypeAttributes::Sealed;
+        }
+        let ty = self
+            .out
+            .TypeDef(self.namespace_name, &class.name, base, flags);
+
+        // Public constructors as class-level `.ctor` rows, exactly as midlrt writes them.
+        // The C++/WinRT XAML compiler's markup-construction check looks for a public
+        // parameterless `.ctor` on the runtimeclass; an `Activatable` attribute alone is
+        // not enough (`WMC0100 ... must have a public default constructor`).
+        for ctor in &class.ctors {
+            if ctor.params.iter().any(|param| param.out || param.is_ref) {
+                return Err(format!(
+                    "constructor `{}.{}(…)` uses an `out`/`ref` parameter, which WinRT constructors cannot expose",
+                    self.namespace_name, class.name
+                ));
+            }
+            let types: Vec<metadata::Type> = ctor
+                .params
+                .iter()
+                .map(|param| self.resolve(&param.ty))
+                .collect::<Result<_, _>>()?;
+            let mut ctor_flags = metadata::MethodAttributes::HideBySig
+                | metadata::MethodAttributes::SpecialName
+                | metadata::MethodAttributes::RTSpecialName;
+            if ctor.protected {
+                // MethodAttributes does not expose `Family`.
+                ctor_flags |= metadata::MethodAttributes(0x4);
+            } else {
+                ctor_flags |= metadata::MethodAttributes::Public;
+            }
+            let method = self.out.MethodDef(
+                ".ctor",
+                &metadata::Signature {
+                    flags: metadata::MethodCallAttributes::HASTHIS,
+                    return_type: metadata::Type::Void,
+                    types,
+                },
+                ctor_flags,
+                method_impl_flags(),
+            );
+            for (index, param) in ctor.params.iter().enumerate() {
+                let flags = if param.out {
+                    metadata::ParamAttributes::Out
+                } else {
+                    metadata::ParamAttributes::In
+                };
+                let row = self.out.Param(&param.name, (index + 1) as u16, flags);
+                self.apply_attributes(writer::HasAttribute::Param(row), &param.attrs)?;
+            }
+            self.apply_attributes(writer::HasAttribute::MethodDef(method), &ctor.attrs)?;
+        }
+
+        let target = writer::HasAttribute::TypeDef(ty);
+        self.attr_version(target);
+        self.attr_threading(target);
+        self.attr_marshaling(target);
+        if default_ctor {
+            self.attr_activatable(target);
+        }
+        if has_factory {
+            self.attr_activatable_factory(target, &factory_interface.type_name());
+        }
+        if has_default_statics {
+            self.attr_statics(target, &statics_interface.type_name());
+        }
+        for (spec, _) in &collected.static_groups {
+            self.attr_statics(target, &spec.type_name());
+        }
+        self.apply_attributes(target, &class.attrs)?;
+
+        if !class.is_static {
+            // Default interface: `InterfaceImpl` plus the `Default` attribute.
+            let default_type = match &external_default {
+                Some(name) => metadata::Type::ClassName(name.clone()),
+                None => metadata::Type::ClassName(default_interface.type_name()),
+            };
+            let interface_impl = self.out.InterfaceImpl(ty, &default_type);
+            self.attr(
+                writer::HasAttribute::InterfaceImpl(interface_impl),
+                "Default",
+                &[],
+                vec![],
+            );
+            // Additional interfaces are implemented without the `Default` attribute.
+            for name in &interfaces {
+                self.out
+                    .InterfaceImpl(ty, &metadata::Type::ClassName(name.clone()));
+            }
+            for (spec, _) in &collected.instance_groups {
+                self.out
+                    .InterfaceImpl(ty, &metadata::Type::ClassName(spec.type_name()));
+            }
+        }
+
+        // Class-level member rows: instance members, then statics, then events.
+        let mut first_property = None;
+        let mut first_event = None;
+        for member in &members {
+            if let Member::Property {
+                attrs,
+                name,
+                ty: member_ty,
+                get,
+                set,
+                is_static: false,
+                ..
+            } = member
+            {
+                let member_ty = self.resolve(member_ty)?;
+                let property = self.property(
+                    name,
+                    &member_ty,
+                    *get,
+                    *set,
+                    is_noexcept(attrs),
+                    class_member_flags(),
+                    metadata::MethodCallAttributes::HASTHIS,
+                )?;
+                first_property.get_or_insert(property);
+            }
+        }
+        for member in &members {
+            if let Member::Property {
+                attrs,
+                name,
+                ty: member_ty,
+                get,
+                set,
+                is_static: true,
+                ..
+            } = member
+            {
+                let member_ty = self.resolve(member_ty)?;
+                let property = self.property(
+                    name,
+                    &member_ty,
+                    *get,
+                    *set,
+                    is_noexcept(attrs),
+                    static_member_flags(),
+                    metadata::MethodCallAttributes::default(),
+                )?;
+                first_property.get_or_insert(property);
+            }
+        }
+        for member in &members {
+            match member {
+                Member::Method {
+                    attrs,
+                    name,
+                    ret,
+                    params,
+                    is_static,
+                    protected,
+                    ..
+                } => {
+                    if *protected && *is_static {
+                        return Err(format!(
+                            "static method `{name}` on runtimeclass `{}` cannot be protected",
+                            class.name
+                        ));
+                    }
+                    let flags = if *is_static {
+                        class_method_flags()
+                    } else if *protected {
+                        instance_protected_method_flags()
+                    } else {
+                        instance_method_flags()
+                    };
+                    let signature_flags = if *is_static {
+                        metadata::MethodCallAttributes::default()
+                    } else {
+                        metadata::MethodCallAttributes::HASTHIS
+                    };
+                    self.method(name, ret, params, flags, signature_flags, attrs)?;
+                }
+                Member::Event {
+                    attrs: _,
+                    name,
+                    ty: handler_ty,
+                    is_static,
+                } => {
+                    let handler_ty = self.resolve(handler_ty)?;
+                    let flags = if *is_static {
+                        static_member_flags()
+                    } else {
+                        class_member_flags()
+                    };
+                    let signature_flags = if *is_static {
+                        metadata::MethodCallAttributes::default()
+                    } else {
+                        metadata::MethodCallAttributes::HASTHIS
+                    };
+                    let event = self.event(name, &handler_ty, flags, signature_flags)?;
+                    first_event.get_or_insert(event);
+                }
+                Member::Field { name, .. } => {
+                    return Err(format!(
+                        "runtimeclass `{}` declares field `{name}`; WinRT runtimeclasses expose properties, not fields",
+                        class.name
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if let Some(property) = first_property {
+            self.out.PropertyMap(ty, property);
+        }
+        if let Some(event) = first_event {
+            self.out.EventMap(ty, event);
+        }
+        Ok(())
+    }
+
+    fn interface(
+        &mut self,
+        class: &Class,
+        spec: &GeneratedInterface,
+        statics: bool,
+        members: &[&Member],
+    ) -> Result<(), String> {
+        // Interfaces have no base type (`Extends` is nil); a `System.Object` base would
+        // make metadata readers classify them as classes.
+        let type_name = spec.type_name();
+        let ty = self.interface_type_named(&type_name);
+        let target = writer::HasAttribute::TypeDef(ty);
+        self.attr_version(target);
+        self.attr_exclusive_to(target, &class.name);
+
+        let selected: Vec<&Member> = members
+            .iter()
+            .copied()
+            .filter(|member| is_static(member) == statics)
+            .collect();
+        let mut methods = Vec::new();
+        self.interface_members(ty, &selected, statics, &mut methods)?;
+        let refs: Vec<(&str, &[metadata::Type], &[bool], &metadata::Type)> = methods
+            .iter()
+            .map(|(name, types, outs, ret)| (name.as_str(), types.as_slice(), outs.as_slice(), ret))
+            .collect();
+        match spec.guid {
+            Some((data1, data2, data3, data4)) => {
+                guid::emit(&mut self.out, target, data1, data2, data3, data4)
+            }
+            None => guid::derive(&mut self.out, target, &spec.namespace, &spec.name, &refs),
+        }
+        Ok(())
+    }
+
+    fn interface_members(
+        &mut self,
+        ty: writer::TypeDef,
+        members: &[&Member],
+        statics: bool,
+        methods: &mut Vec<GuidMethod>,
+    ) -> Result<(), String> {
+        let mut first_property = None;
+        let mut first_event = None;
+        for member in members {
+            match member {
+                Member::Property {
+                    attrs,
+                    name,
+                    ty: member_ty,
+                    get,
+                    set,
+                    is_static,
+                    ..
+                } => {
+                    if *is_static && !statics {
+                        return Err(format!(
+                            "interface member `{name}` is static; add it to a runtimeclass statics interface instead"
+                        ));
+                    }
+                    let member_ty = self.resolve(member_ty)?;
+                    let property = self.property(
+                        name,
+                        &member_ty,
+                        *get,
+                        *set,
+                        is_noexcept(attrs),
+                        interface_member_flags(),
+                        metadata::MethodCallAttributes::HASTHIS,
+                    )?;
+                    first_property.get_or_insert(property);
+                    if *get {
+                        methods.push((format!("get_{name}"), vec![], vec![], member_ty.clone()));
+                    }
+                    if *set {
+                        methods.push((
+                            format!("put_{name}"),
+                            vec![member_ty.clone()],
+                            vec![false],
+                            metadata::Type::Void,
+                        ));
+                    }
+                }
+                Member::Method {
+                    attrs,
+                    name,
+                    ret,
+                    params,
+                    is_static,
+                    protected,
+                    ..
+                } => {
+                    if *is_static && !statics {
+                        return Err(format!(
+                            "interface member `{name}` is static; add it to a runtimeclass statics interface instead"
+                        ));
+                    }
+                    if *protected && statics {
+                        return Err(format!("static method `{name}` cannot be protected"));
+                    }
+                    let flags = if *protected {
+                        interface_protected_method_flags()
+                    } else {
+                        interface_method_flags()
+                    };
+                    methods.push(self.method(
+                        name,
+                        ret,
+                        params,
+                        flags,
+                        metadata::MethodCallAttributes::HASTHIS,
+                        attrs,
+                    )?);
+                }
+                Member::Event {
+                    attrs: _,
+                    name,
+                    ty: handler_ty,
+                    is_static,
+                } => {
+                    if *is_static && !statics {
+                        return Err(format!(
+                            "interface member `{name}` is a static event; add it to a runtimeclass statics interface instead"
+                        ));
+                    }
+                    let handler_ty = self.resolve(handler_ty)?;
+                    let event = self.event(
+                        name,
+                        &handler_ty,
+                        interface_member_flags(),
+                        metadata::MethodCallAttributes::HASTHIS,
+                    )?;
+                    first_event.get_or_insert(event);
+                    methods.push((
+                        format!("add_{name}"),
+                        vec![handler_ty.clone()],
+                        vec![false],
+                        self.event_token(),
+                    ));
+                    methods.push((
+                        format!("remove_{name}"),
+                        vec![self.event_token()],
+                        vec![false],
+                        metadata::Type::Void,
+                    ));
+                }
+                Member::Field { name, .. } => {
+                    return Err(format!(
+                        "interface member `{name}` is a field; WinRT interfaces only support methods, properties and events"
+                    ));
+                }
+                Member::Scope { .. } => unreachable!("scopes are flattened before emission"),
+            }
+        }
+        if let Some(property) = first_property {
+            self.out.PropertyMap(ty, property);
+        }
+        if let Some(event) = first_event {
+            self.out.EventMap(ty, event);
+        }
+        Ok(())
+    }
+
+    fn interface_type_named(&mut self, name: &metadata::TypeName) -> writer::TypeDef {
+        self.out.TypeDef(
+            &name.namespace,
+            &name.name,
+            writer::TypeDefOrRef::default(),
+            metadata::TypeAttributes::Interface
+                | metadata::TypeAttributes::Abstract
+                | metadata::TypeAttributes::Import
+                | metadata::TypeAttributes::WindowsRuntime,
+        )
+    }
+
+    fn factory_interface(
+        &mut self,
+        class: &Class,
+        spec: &GeneratedInterface,
+        ctors: &[&Ctor],
+    ) -> Result<(), String> {
+        // Interfaces have no base type (`Extends` is nil); a `System.Object` base would
+        // make metadata readers classify them as classes.
+        let spec_name = spec.type_name();
+        let ty = self.interface_type_named(&spec_name);
+        let target = writer::HasAttribute::TypeDef(ty);
+        self.attr_version(target);
+        self.attr_exclusive_to(target, &class.name);
+
+        let returns = metadata::Type::ClassName(self.type_name(&class.name));
+        let mut methods = Vec::new();
+        for ctor in ctors {
+            let param_types: Vec<metadata::Type> = ctor
+                .params
+                .iter()
+                .map(|param| {
+                    if param.is_ref || param.out {
+                        Err("factory constructor parameters cannot use `out`/`ref`".to_string())
+                    } else {
+                        self.resolve(&param.ty)
+                    }
+                })
+                .collect::<Result<_, _>>()?;
+            self.out.MethodDef(
+                "CreateInstance",
+                &metadata::Signature {
+                    flags: metadata::MethodCallAttributes::HASTHIS,
+                    return_type: returns.clone(),
+                    types: param_types.clone(),
+                },
+                interface_method_flags(),
+                method_impl_flags(),
+            );
+            for (index, param) in ctor.params.iter().enumerate() {
+                let flags = if param.out {
+                    metadata::ParamAttributes::Out
+                } else {
+                    metadata::ParamAttributes::In
+                };
+                let row = self.out.Param(&param.name, (index + 1) as u16, flags);
+                self.apply_attributes(writer::HasAttribute::Param(row), &param.attrs)?;
+            }
+            methods.push((
+                "CreateInstance".to_string(),
+                param_types,
+                vec![false; ctor.params.len()],
+                returns.clone(),
+            ));
+        }
+        let refs: Vec<(&str, &[metadata::Type], &[bool], &metadata::Type)> = methods
+            .iter()
+            .map(|(name, types, outs, ret)| (name.as_str(), types.as_slice(), outs.as_slice(), ret))
+            .collect();
+        match spec.guid {
+            Some((data1, data2, data3, data4)) => {
+                guid::emit(&mut self.out, target, data1, data2, data3, data4)
+            }
+            None => guid::derive(&mut self.out, target, &spec.namespace, &spec.name, &refs),
+        }
+        Ok(())
+    }
+}
+
+fn attribute_base_name(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
+fn is_guid_attribute(attr: &Attribute) -> bool {
+    let name = attribute_base_name(&attr.name);
+    name.eq_ignore_ascii_case("uuid") || name.eq_ignore_ascii_case("guid")
+}
+
+fn is_metadata_control_attribute(attr: &Attribute) -> bool {
+    let name = attribute_base_name(&attr.name);
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "uuid" | "guid" | "interface_name" | "static_name" | "constructor_name"
+    )
+}
+
+/// The name and optional explicit IID of a compiler-synthesized interface.
+#[derive(Clone, Debug)]
+struct GeneratedInterface {
+    namespace: String,
+    name: String,
+    guid: Option<guid::GuidValue>,
+}
+
+impl GeneratedInterface {
+    fn local(namespace: &str, name: String) -> Self {
+        Self {
+            namespace: namespace.to_string(),
+            name,
+            guid: None,
+        }
+    }
+
+    fn type_name(&self) -> metadata::TypeName {
+        metadata::TypeName {
+            namespace: self.namespace.clone(),
+            name: self.name.clone(),
+            generics: Vec::new(),
+        }
+    }
+}
+
+/// Reads `[interface_name("Full.Name", XXXX-…)]` (or `static_name`/`constructor_name`).
+fn named_interface(
+    attrs: &[Attribute],
+    attribute: &str,
+    default_namespace: &str,
+) -> Result<Option<GeneratedInterface>, String> {
+    let mut result = None;
+    for attr in attrs
+        .iter()
+        .filter(|attr| attribute_base_name(&attr.name).eq_ignore_ascii_case(attribute))
+    {
+        if result.is_some() {
+            return Err(format!(
+                "`{attribute}` is specified more than once; a runtimeclass or member group has one synthesized interface of each kind"
+            ));
+        }
+        if attr.positional.len() != 2 {
+            return Err(format!(
+                "`{attribute}` expects (interface name, IID); found {} argument(s)",
+                attr.positional.len()
+            ));
+        }
+        let name = match &attr.positional[0] {
+            AttrArg::Str(name) => name.clone(),
+            AttrArg::Path(spec) => spec.name.clone(),
+            other => {
+                return Err(format!(
+                    "`{attribute}` expects an interface name string; found {other:?}"
+                ))
+            }
+        };
+        let guid = match &attr.positional[1] {
+            AttrArg::Guid(text) | AttrArg::Str(text) => parse_guid_text(text)
+                .map_err(|error| format!("invalid `{attribute}` IID: {error}"))?,
+            other => {
+                return Err(format!(
+                    "`{attribute}` expects a dashed GUID literal; found {other:?}"
+                ))
+            }
+        };
+        let (namespace, name) = match name.rsplit_once('.') {
+            Some((namespace, name)) if !namespace.is_empty() && !name.is_empty() => {
+                (namespace.to_string(), name.to_string())
+            }
+            _ if !name.is_empty() => (default_namespace.to_string(), name),
+            _ => return Err(format!("`{attribute}` has an empty interface name")),
+        };
+        result = Some(GeneratedInterface {
+            namespace,
+            name,
+            guid: Some(guid),
+        });
+    }
+    Ok(result)
+}
+
+/// Returns the explicitly authored GUID, if any. The MIDL 3 spelling is
+/// `[uuid("XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX")]`; the metadata spelling with eleven
+/// numeric arguments is accepted as well.
+fn explicit_guid(attrs: &[Attribute]) -> Result<Option<guid::GuidValue>, String> {
+    let mut guid = None;
+    for attr in attrs.iter().filter(|attr| is_guid_attribute(attr)) {
+        if guid.is_some() {
+            return Err(format!(
+                "`{}` is specified more than once; only one GUID may be given",
+                attr.name
+            ));
+        }
+        guid = Some(parse_guid_attribute(attr)?);
+    }
+    Ok(guid)
+}
+
+fn parse_guid_attribute(attr: &Attribute) -> Result<guid::GuidValue, String> {
+    if attr.positional.len() == 1 {
+        if let AttrArg::Str(text) = &attr.positional[0] {
+            return parse_guid_text(text).map_err(|error| format!("invalid `uuid`: {error}"));
+        }
+    }
+    if attr.positional.len() == 11 {
+        let mut numbers = Vec::with_capacity(11);
+        for arg in &attr.positional {
+            let AttrArg::Num(value) = arg else {
+                return Err(format!(
+                    "`uuid` expects a GUID string or eleven numeric arguments; found {arg:?}"
+                ));
+            };
+            numbers.push(*value);
+        }
+        let data1 = u32::try_from(numbers[0])
+            .map_err(|_| "`uuid` Data1 does not fit in UInt32".to_string())?;
+        let data2 = u16::try_from(numbers[1])
+            .map_err(|_| "`uuid` Data2 does not fit in UInt16".to_string())?;
+        let data3 = u16::try_from(numbers[2])
+            .map_err(|_| "`uuid` Data3 does not fit in UInt16".to_string())?;
+        let mut data4 = [0u8; 8];
+        for (index, value) in numbers[3..].iter().enumerate() {
+            data4[index] = u8::try_from(*value)
+                .map_err(|_| "`uuid` Data4 byte does not fit in UInt8".to_string())?;
+        }
+        return Ok((data1, data2, data3, data4));
+    }
+    Err(format!(
+        "`uuid` expects a GUID string or eleven numeric arguments; found {} argument(s)",
+        attr.positional.len()
+    ))
+}
+
+fn parse_guid_text(text: &str) -> Result<guid::GuidValue, String> {
+    let text = text.trim().trim_matches(|c| c == '{' || c == '}');
+    let parts: Vec<&str> = text.split('-').collect();
+    if parts.len() != 5 || parts.iter().map(|part| part.len()).ne([8, 4, 4, 4, 12]) {
+        return Err(format!(
+            "`{text}` is not a dashed GUID (XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX)"
+        ));
+    }
+    let data1 = u32::from_str_radix(parts[0], 16)
+        .map_err(|_| format!("`{text}` has an invalid first component"))?;
+    let data2 = u16::from_str_radix(parts[1], 16)
+        .map_err(|_| format!("`{text}` has an invalid second component"))?;
+    let data3 = u16::from_str_radix(parts[2], 16)
+        .map_err(|_| format!("`{text}` has an invalid third component"))?;
+    let tail = format!("{}{}", parts[3], parts[4]);
+    let mut data4 = [0u8; 8];
+    for (index, byte) in data4.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&tail[index * 2..index * 2 + 2], 16)
+            .map_err(|_| format!("`{text}` has an invalid fourth component"))?;
+    }
+    Ok((data1, data2, data3, data4))
+}
+
+#[derive(Default)]
+struct CollectedMembers<'a> {
+    all: Vec<&'a Member>,
+    instance: Vec<&'a Member>,
+    statics: Vec<&'a Member>,
+    instance_groups: Vec<(GeneratedInterface, Vec<&'a Member>)>,
+    static_groups: Vec<(GeneratedInterface, Vec<&'a Member>)>,
+}
+
+fn collect_members<'a>(
+    members: &'a [Member],
+    namespace: &str,
+    out: &mut CollectedMembers<'a>,
+) -> Result<(), String> {
+    for member in members {
+        let Member::Scope { attrs, members } = member else {
+            out.all.push(member);
+            if is_static(member) {
+                out.statics.push(member);
+            } else {
+                out.instance.push(member);
+            }
+            continue;
+        };
+
+        let instance = named_interface(attrs, "interface_name", namespace)?;
+        let statics = named_interface(attrs, "static_name", namespace)?;
+        if attrs
+            .iter()
+            .any(|attr| attribute_base_name(&attr.name).eq_ignore_ascii_case("constructor_name"))
+        {
+            return Err(
+                "`constructor_name` on a member group is not supported; put it on the runtimeclass"
+                    .to_string(),
+            );
+        }
+
+        if instance.is_none() && statics.is_none() {
+            collect_members(members, namespace, out)?;
+            continue;
+        }
+
+        // Members in a named group are split by kind. Nested groups keep their own names.
+        let mut group = CollectedMembers::default();
+        collect_members(members, namespace, &mut group)?;
+        out.all.extend(group.all);
+        match instance {
+            Some(spec) => out.instance_groups.push((spec, group.instance)),
+            None => out.instance.extend(group.instance),
+        }
+        match statics {
+            Some(spec) => out.static_groups.push((spec, group.statics)),
+            None => out.statics.extend(group.statics),
+        }
+        out.instance_groups.extend(group.instance_groups);
+        out.static_groups.extend(group.static_groups);
+    }
+    Ok(())
+}
+
+fn flatten_enum_values<'a>(values: &'a [idl::EnumValue], out: &mut Vec<&'a idl::EnumValue>) {
+    for value in values {
+        if value.nested.is_empty() {
+            out.push(value);
+        } else {
+            flatten_enum_values(&value.nested, out);
+        }
+    }
+}
+
+fn is_static(member: &Member) -> bool {
+    match member {
+        Member::Property { is_static, .. }
+        | Member::Event { is_static, .. }
+        | Member::Method { is_static, .. }
+        | Member::Field { is_static, .. } => *is_static,
+        Member::Scope { .. } => false,
+    }
+}
+
+fn method_impl_flags() -> metadata::MethodImplAttributes {
+    // Runtime | InternalCall, as midlrt writes for WinRT methods.
+    metadata::MethodImplAttributes(0x1003)
+}
+
+fn interface_method_flags() -> metadata::MethodAttributes {
+    // Factory/ordinary methods are not accessors: no `SpecialName` (CsWinRT would treat
+    // them as property/event accessors and project an empty interface).
+    metadata::MethodAttributes::Public
+        | metadata::MethodAttributes::Virtual
+        | metadata::MethodAttributes::HideBySig
+        | metadata::MethodAttributes::NewSlot
+        | metadata::MethodAttributes::Abstract
+}
+
+fn interface_member_flags() -> metadata::MethodAttributes {
+    metadata::MethodAttributes::Public
+        | metadata::MethodAttributes::Virtual
+        | metadata::MethodAttributes::HideBySig
+        | metadata::MethodAttributes::NewSlot
+        | metadata::MethodAttributes::Abstract
+        | metadata::MethodAttributes::SpecialName
+}
+
+fn interface_protected_method_flags() -> metadata::MethodAttributes {
+    // `Family` (0x4) is not exposed as a constant by windows-metadata.
+    metadata::MethodAttributes(0x4)
+        | metadata::MethodAttributes::Virtual
+        | metadata::MethodAttributes::HideBySig
+        | metadata::MethodAttributes::NewSlot
+        | metadata::MethodAttributes::Abstract
+}
+
+fn class_member_flags() -> metadata::MethodAttributes {
+    // `Final` (0x20) is not exposed as a constant by windows-metadata.
+    metadata::MethodAttributes::Public
+        | metadata::MethodAttributes(0x20)
+        | metadata::MethodAttributes::Virtual
+        | metadata::MethodAttributes::HideBySig
+        | metadata::MethodAttributes::NewSlot
+        | metadata::MethodAttributes::SpecialName
+}
+
+fn instance_method_flags() -> metadata::MethodAttributes {
+    metadata::MethodAttributes::Public
+        | metadata::MethodAttributes(0x20)
+        | metadata::MethodAttributes::Virtual
+        | metadata::MethodAttributes::HideBySig
+        | metadata::MethodAttributes::NewSlot
+}
+
+fn instance_protected_method_flags() -> metadata::MethodAttributes {
+    metadata::MethodAttributes(0x4)
+        | metadata::MethodAttributes(0x20)
+        | metadata::MethodAttributes::Virtual
+        | metadata::MethodAttributes::HideBySig
+        | metadata::MethodAttributes::NewSlot
+}
+
+fn class_method_flags() -> metadata::MethodAttributes {
+    metadata::MethodAttributes::Public
+        | metadata::MethodAttributes::Static
+        | metadata::MethodAttributes::HideBySig
+}
+
+fn static_member_flags() -> metadata::MethodAttributes {
+    metadata::MethodAttributes::Public
+        | metadata::MethodAttributes::Static
+        | metadata::MethodAttributes::HideBySig
+        | metadata::MethodAttributes::SpecialName
+}
+
+/// `[noexcept]` on a property applies to its accessors; the marker goes on the methods.
+fn is_noexcept(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|attr| attr.name.eq_ignore_ascii_case("noexcept"))
+}

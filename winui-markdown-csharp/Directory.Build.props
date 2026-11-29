@@ -1,0 +1,56 @@
+<Project>
+
+  <PropertyGroup>
+    <MarkdownComponentDir Condition="'$(MarkdownComponentDir)' == ''">$(MSBuildThisFileDirectory)../winui-markdown</MarkdownComponentDir>
+    <MarkdownWinmd>$(MarkdownComponentDir)/metadata/XamlToolkit.WinUI.Markdown.winmd</MarkdownWinmd>
+    <CargoProfile Condition="'$(Configuration)' == 'Release'">release</CargoProfile>
+    <CargoProfile Condition="'$(CargoProfile)' == ''">debug</CargoProfile>
+    <!-- Cargo names the cdylib after the crate's [lib] name (lowercase); the staging
+         targets below rename it to the WinRT class's DLL name. -->
+    <MarkdownComponentDll>$(MarkdownComponentDir)/target/$(CargoProfile)/xamltoolkit_winui_markdown.dll</MarkdownComponentDll>
+    <!-- The component's theme dictionary: `cargo build` compiles `themes/Generic.xaml` into
+         its own PRI (`Files/XamlToolkit.WinUI.Markdown/Themes/Generic.xbf`), exactly as the
+         C++ control's build does. The managed library stages this file as its PRI. -->
+    <MarkdownComponentPri>$(MarkdownComponentDir)/target/$(CargoProfile)/XamlToolkit.WinUI.Markdown.pri</MarkdownComponentPri>
+
+    <!-- The Windows App SDK WinUI package version: a pinned dependency of the
+         `Microsoft.WindowsAppSDK` meta package the projects reference, so metadata and
+         runtime line up. Used to find the WinUI metadata under the NuGet packages root. -->
+    <MarkdownWinUIVersion Condition="'$(MarkdownWinUIVersion)' == ''">1.8.260803003</MarkdownWinUIVersion>
+  </PropertyGroup>
+
+  <!-- Build the Rust component (the winmd and the DLL both come from it).
+       Cargo is always invoked: it is a no-op when nothing changed, and it is the only way
+       an edited `.rs` file reaches the app - cargo, not MSBuild, decides what is stale. -->
+  <Target Name="BuildMarkdownComponent" BeforeTargets="ResolveProjectReferences;ResolveAssemblyReferences;PrepareForBuild"
+          Condition="'$(SkipMarkdownComponentBuild)' != 'true'">
+    <PropertyGroup>
+      <XamlToolkitMarkdownVariant Condition="'$(XamlToolkitMarkdownVariant)' == ''">Slim</XamlToolkitMarkdownVariant>
+      <_XamlToolkitMarkdownVariantLower>$([System.String]::Copy('$(XamlToolkitMarkdownVariant)').ToLowerInvariant())</_XamlToolkitMarkdownVariantLower>
+      <MarkdownCargoFeatureArgs Condition="'$(_XamlToolkitMarkdownVariantLower)' == 'full'">--features mermaid</MarkdownCargoFeatureArgs>
+    </PropertyGroup>
+    <Error Code="MDN0003"
+           Condition="'$(_XamlToolkitMarkdownVariantLower)' != 'slim' and '$(_XamlToolkitMarkdownVariantLower)' != 'full'"
+           Text="Unknown XamlToolkitMarkdownVariant '$(XamlToolkitMarkdownVariant)'. Use 'Slim' or 'Full'." />
+    <Message Importance="high" Text="Building the Rust component (winui-markdown)..." />
+    <Exec Command="cargo build --manifest-path &quot;$(MarkdownComponentDir)/Cargo.toml&quot; $(MarkdownCargoFeatureArgs)"
+          Condition="'$(CargoProfile)' == 'debug'" />
+    <Exec Command="cargo build --release --manifest-path &quot;$(MarkdownComponentDir)/Cargo.toml&quot; $(MarkdownCargoFeatureArgs)"
+          Condition="'$(CargoProfile)' == 'release'" />
+  </Target>
+
+  <!-- Keep the component beside the app under its WinRT name (that is what the reg-free
+       manifest and activation by name look for); the cargo artifact carries the crate's
+       name, so the copy is also the rename. -->
+  <Target Name="CopyMarkdownComponent" AfterTargets="Build" DependsOnTargets="BuildMarkdownComponent">
+    <Copy SourceFiles="$(MarkdownComponentDll)"
+          DestinationFiles="$(OutDir)XamlToolkit.WinUI.Markdown.dll"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(MarkdownComponentDll)')" />
+    <Error Condition="'$(SkipMarkdownComponentBuild)' != 'true' and !Exists('$(MarkdownComponentDll)')"
+           Text="The Rust component is missing: $(MarkdownComponentDll). Run `cargo build` (or `cargo build --release` for a Release build) in $(MarkdownComponentDir)." />
+    <Message Importance="high" Text="MarkdownTextBlock component staged: XamlToolkit.WinUI.Markdown.dll"
+             Condition="Exists('$(MarkdownComponentDll)')" />
+  </Target>
+
+</Project>

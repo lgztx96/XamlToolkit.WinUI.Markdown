@@ -1,0 +1,427 @@
+// XamlToolkit.WinUI.Markdown - the component's RDL, a reference mirror of markdown.idl.
+
+#[winrt]
+mod XamlToolkit {
+  mod WinUI {
+    mod Markdown {
+    #[Windows::Foundation::Metadata::Version(1)]
+    interface IImageProvider {
+        fn GetImageAsync(&self, uri: Windows::Foundation::Uri) -> Windows::Foundation::IAsyncOperation<Windows::Storage::Streams::IRandomAccessStream>;
+    }
+
+    #[Windows::Foundation::Metadata::Activatable(1)]
+    #[Windows::Foundation::Metadata::MarshalingBehavior(Agile)]
+    #[Windows::Foundation::Metadata::Static(IMarkdownTextBlockStatics, 1)]
+    #[Windows::Foundation::Metadata::Threading(Both)]
+    #[Windows::Foundation::Metadata::Version(1)]
+    #[Microsoft::UI::Xaml::Markup::ContentProperty(Name = "Text")]
+    #[Microsoft::UI::Xaml::TemplatePart(Name = "PART_MarkdownContainer", Type = Microsoft::UI::Xaml::Controls::Grid)]
+    class MarkdownTextBlock: Microsoft::UI::Xaml::Controls::Control {
+        IMarkdownTextBlock,
+    }
+
+    #[Windows::Foundation::Metadata::ExclusiveTo(MarkdownTextBlock)]
+    #[Windows::Foundation::Metadata::Version(1)]
+    interface IMarkdownTextBlock {
+        Text: String;
+        IsTextSelectionEnabled: bool;
+        // ── Configuration ───────────────────────────────────────────────────
+        BaseUrl: String;
+        ImageProvider: IImageProvider;
+
+        // ── Headings ────────────────────────────────────────────────────────
+        H1FontSize: f64;
+        H1Foreground: Microsoft::UI::Xaml::Media::Brush;
+        H1FontWeight: Windows::UI::Text::FontWeight;
+        H1Margin: Microsoft::UI::Xaml::Thickness;
+
+        H2FontSize: f64;
+        H2Foreground: Microsoft::UI::Xaml::Media::Brush;
+        H2FontWeight: Windows::UI::Text::FontWeight;
+        H2Margin: Microsoft::UI::Xaml::Thickness;
+
+        H3FontSize: f64;
+        H3Foreground: Microsoft::UI::Xaml::Media::Brush;
+        H3FontWeight: Windows::UI::Text::FontWeight;
+        H3Margin: Microsoft::UI::Xaml::Thickness;
+
+        H4FontSize: f64;
+        H4Foreground: Microsoft::UI::Xaml::Media::Brush;
+        H4FontWeight: Windows::UI::Text::FontWeight;
+        H4Margin: Microsoft::UI::Xaml::Thickness;
+
+        H5FontSize: f64;
+        H5Foreground: Microsoft::UI::Xaml::Media::Brush;
+        H5FontWeight: Windows::UI::Text::FontWeight;
+        H5Margin: Microsoft::UI::Xaml::Thickness;
+
+        H6FontSize: f64;
+        H6Foreground: Microsoft::UI::Xaml::Media::Brush;
+        H6FontWeight: Windows::UI::Text::FontWeight;
+        H6Margin: Microsoft::UI::Xaml::Thickness;
+
+        // ── Inline code ─────────────────────────────────────────────────────
+        InlineCodeBackground: Microsoft::UI::Xaml::Media::Brush;
+        InlineCodeForeground: Microsoft::UI::Xaml::Media::Brush;
+        InlineCodeBorderBrush: Microsoft::UI::Xaml::Media::Brush;
+        InlineCodeBorderThickness: Microsoft::UI::Xaml::Thickness;
+        InlineCodeCornerRadius: Microsoft::UI::Xaml::CornerRadius;
+        InlineCodePadding: Microsoft::UI::Xaml::Thickness;
+        InlineCodeFontWeight: Windows::UI::Text::FontWeight;
+
+        // ── Bold ────────────────────────────────────────────────────────────
+        BoldFontWeight: Windows::UI::Text::FontWeight;
+
+        // ── Code blocks ─────────────────────────────────────────────────────
+        CodeBlockBorderBrush: Microsoft::UI::Xaml::Media::Brush;
+        CodeBlockBorderThickness: Microsoft::UI::Xaml::Thickness;
+        CodeBlockPadding: Microsoft::UI::Xaml::Thickness;
+        CodeBlockMargin: Microsoft::UI::Xaml::Thickness;
+        CodeBlockCornerRadius: Microsoft::UI::Xaml::CornerRadius;
+        CodeBlockFontFamily: Microsoft::UI::Xaml::Media::FontFamily;
+        CodeBlockForeground: Microsoft::UI::Xaml::Media::Brush;
+
+        // ── Horizontal rule ─────────────────────────────────────────────────
+        HorizontalRuleBrush: Microsoft::UI::Xaml::Media::Brush;
+        HorizontalRuleThickness: f64;
+        HorizontalRuleMargin: Microsoft::UI::Xaml::Thickness;
+
+        // ── Links ───────────────────────────────────────────────────────────
+        LinkForeground: Microsoft::UI::Xaml::Media::Brush;
+
+        // ── Paragraphs and lists ────────────────────────────────────────────
+        ParagraphMargin: Microsoft::UI::Xaml::Thickness;
+        ParagraphLineHeight: f64;
+        ListBulletSpacing: f64;
+        ListGutterWidth: f64;
+
+        // ── Block quotes ────────────────────────────────────────────────────
+        QuoteBackground: Microsoft::UI::Xaml::Media::Brush;
+        QuoteBorderBrush: Microsoft::UI::Xaml::Media::Brush;
+        QuoteBorderThickness: Microsoft::UI::Xaml::Thickness;
+        QuoteForeground: Microsoft::UI::Xaml::Media::Brush;
+        QuoteMargin: Microsoft::UI::Xaml::Thickness;
+        QuotePadding: Microsoft::UI::Xaml::Thickness;
+        QuoteBarMargin: Microsoft::UI::Xaml::Thickness;
+        QuoteCornerRadius: Microsoft::UI::Xaml::CornerRadius;
+
+        // ── Images ──────────────────────────────────────────────────────────
+        ImageMaxWidth: f64;
+        ImageMaxHeight: f64;
+        ImageStretch: Microsoft::UI::Xaml::Media::Stretch;
+
+        // ── Tables ──────────────────────────────────────────────────────────
+        TableHeadingBackground: Microsoft::UI::Xaml::Media::Brush;
+        TableBorderBrush: Microsoft::UI::Xaml::Media::Brush;
+        TableBorderThickness: f64;
+        TableCellPadding: Microsoft::UI::Xaml::Thickness;
+        TableMargin: Microsoft::UI::Xaml::Thickness;
+        TableCornerRadius: Microsoft::UI::Xaml::CornerRadius;
+
+        // ── Events ──────────────────────────────────────────────────────────
+        // The framework's generic delegate: the event row must carry its instantiation
+        // (`EventHandler<LinkClickedEventArgs>`), not a bare `EventHandler` TypeRef.
+        event LinkClicked: Windows::Foundation::EventHandler<LinkClickedEventArgs>;
+    }
+
+    // The dependency properties as statics: this is what tells XAML that the
+    // `IMarkdownTextBlock` members are dependency properties - a style's `<Setter>`
+    // can only target one, and without the statics the XAML compiler treats them as
+    // plain properties ("The property 'H1Foreground' was not found in type ...").
+    // WinUI's own metadata does the same (`IControlStatics.FontWeightProperty`).
+    #[Windows::Foundation::Metadata::ExclusiveTo(MarkdownTextBlock)]
+    #[Windows::Foundation::Metadata::Version(1)]
+    interface IMarkdownTextBlockStatics {
+        #[get]
+        TextProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        IsTextSelectionEnabledProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        BaseUrlProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        ImageProviderProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H1FontSizeProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H1ForegroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H1FontWeightProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H1MarginProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H2FontSizeProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H2ForegroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H2FontWeightProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H2MarginProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H3FontSizeProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H3ForegroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H3FontWeightProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H3MarginProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H4FontSizeProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H4ForegroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H4FontWeightProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H4MarginProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H5FontSizeProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H5ForegroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H5FontWeightProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H5MarginProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H6FontSizeProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H6ForegroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H6FontWeightProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        H6MarginProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        InlineCodeBackgroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        InlineCodeForegroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        InlineCodeBorderBrushProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        InlineCodeBorderThicknessProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        InlineCodeCornerRadiusProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        InlineCodePaddingProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        InlineCodeFontWeightProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        BoldFontWeightProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        CodeBlockBorderBrushProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        CodeBlockBorderThicknessProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        CodeBlockPaddingProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        CodeBlockMarginProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        CodeBlockCornerRadiusProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        CodeBlockFontFamilyProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        CodeBlockForegroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        HorizontalRuleBrushProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        HorizontalRuleThicknessProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        HorizontalRuleMarginProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        LinkForegroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        ParagraphMarginProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        ParagraphLineHeightProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        ListBulletSpacingProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        ListGutterWidthProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        QuoteBackgroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        QuoteBorderBrushProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        QuoteBorderThicknessProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        QuoteForegroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        QuoteMarginProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        QuotePaddingProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        QuoteBarMarginProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        QuoteCornerRadiusProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        ImageMaxWidthProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        ImageMaxHeightProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        ImageStretchProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        TableHeadingBackgroundProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        TableBorderBrushProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        TableBorderThicknessProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        TableCellPaddingProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        TableMarginProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        TableCornerRadiusProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+    }
+
+    #[Windows::Foundation::Metadata::Activatable(1)]
+    #[Windows::Foundation::Metadata::MarshalingBehavior(Agile)]
+    #[Windows::Foundation::Metadata::Threading(Both)]
+    #[Windows::Foundation::Metadata::Version(1)]
+    #[Windows::Foundation::Metadata::Static(IMarkdownViewStatics, 1)]
+    #[Microsoft::UI::Xaml::Markup::ContentProperty(Name = "Text")]
+    #[Microsoft::UI::Xaml::TemplatePart(Name = "PART_ScrollViewer", Type = Microsoft::UI::Xaml::Controls::ScrollViewer)]
+    #[Microsoft::UI::Xaml::TemplatePart(Name = "PART_ContentSizer", Type = Microsoft::UI::Xaml::Controls::Grid)]
+    #[Microsoft::UI::Xaml::TemplatePart(Name = "PART_SurfaceHost", Type = Microsoft::UI::Xaml::Controls::Grid)]
+    class MarkdownView: Microsoft::UI::Xaml::Controls::Control {
+        IMarkdownView,
+    }
+
+    #[Windows::Foundation::Metadata::ExclusiveTo(MarkdownView)]
+    #[Windows::Foundation::Metadata::Version(1)]
+    interface IMarkdownView {
+        Text: String;
+        fn Append(&self, text: String);
+        fn Reset(&self);
+        AutoScrollToEnd: bool;
+        BaseUrl: String;
+        ImageProvider: IImageProvider;
+
+        IsTextSelectionEnabled: bool;
+        #[get]
+        CanCopy: bool;
+        fn SelectAll(&self);
+        fn ClearSelection(&self);
+        fn Copy(&self);
+        fn ScrollToEnd(&self);
+        event LinkClicked: Windows::Foundation::EventHandler<LinkClickedEventArgs>;
+    }
+
+
+    #[Windows::Foundation::Metadata::ExclusiveTo(MarkdownView)]
+    #[Windows::Foundation::Metadata::Version(1)]
+    interface IMarkdownViewStatics {
+        #[get]
+        TextProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        AutoScrollToEndProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        BaseUrlProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        ImageProviderProperty: Microsoft::UI::Xaml::DependencyProperty;
+
+        #[get]
+        IsTextSelectionEnabledProperty: Microsoft::UI::Xaml::DependencyProperty;
+    }
+
+    #[Windows::Foundation::Metadata::Activatable(1)]
+    #[Windows::Foundation::Metadata::Activatable(ILinkClickedEventArgsFactory, 1)]
+    #[Windows::Foundation::Metadata::MarshalingBehavior(Agile)]
+    #[Windows::Foundation::Metadata::Threading(Both)]
+    #[Windows::Foundation::Metadata::Version(1)]
+    class LinkClickedEventArgs {
+        ILinkClickedEventArgs,
+    }
+
+    #[Windows::Foundation::Metadata::ExclusiveTo(LinkClickedEventArgs)]
+    #[Windows::Foundation::Metadata::Version(1)]
+    interface ILinkClickedEventArgs {
+        #[get]
+        Uri: Windows::Foundation::Uri;
+        Handled: bool;
+    }
+
+    #[Windows::Foundation::Metadata::ExclusiveTo(LinkClickedEventArgs)]
+    #[Windows::Foundation::Metadata::Version(1)]
+    interface ILinkClickedEventArgsFactory {
+        fn CreateInstance(&self, uri: Windows::Foundation::Uri) -> LinkClickedEventArgs;
+    }
+
+    // The metadata provider the host's generated XamlTypeInfo discovers by name.
+    #[Windows::Foundation::Metadata::Activatable(1)]
+    #[Windows::Foundation::Metadata::MarshalingBehavior(Agile)]
+    #[Windows::Foundation::Metadata::Threading(Both)]
+    #[Windows::Foundation::Metadata::Version(1)]
+    class XamlMetaDataProvider {
+        Microsoft::UI::Xaml::Markup::IXamlMetadataProvider,
+    }
+    }
+  }
+}

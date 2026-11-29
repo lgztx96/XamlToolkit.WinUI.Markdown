@@ -1,0 +1,204 @@
+// XamlToolkit.WinUI.Markdown - the component's IDL, the source of its WinRT metadata.
+
+namespace XamlToolkit.WinUI.Markdown
+{
+    interface IImageProvider
+    {
+        Windows.Foundation.IAsyncOperation<Windows.Storage.Streams.IRandomAccessStream> GetImageAsync(Windows.Foundation.Uri uri);
+    }
+
+   // Private bridge so one UIA text range can compare itself with another one created by
+   // the same MarkdownView automation provider.
+   interface IMarkdownTextRangeOffsets
+   {
+       Int32 Start{ get; };
+       Int32 End{ get; };
+   }
+
+    [Microsoft.UI.Xaml.Markup.ContentProperty(Name = "Text")]
+    [TemplatePart(Name = "PART_MarkdownContainer", Type = Microsoft.UI.Xaml.Controls.Grid)]
+    runtimeclass MarkdownTextBlock : Microsoft.UI.Xaml.Controls.Control
+    {
+        MarkdownTextBlock();
+        String Text{ get; set; };
+        Boolean IsTextSelectionEnabled{ get; set; };
+        String BaseUrl{ get; set; };
+        IImageProvider ImageProvider{ get; set; };
+        Double H1FontSize{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush H1Foreground{ get; set; };
+        Windows.UI.Text.FontWeight H1FontWeight{ get; set; };
+        Microsoft.UI.Xaml.Thickness H1Margin{ get; set; };
+        Double H2FontSize{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush H2Foreground{ get; set; };
+        Windows.UI.Text.FontWeight H2FontWeight{ get; set; };
+        Microsoft.UI.Xaml.Thickness H2Margin{ get; set; };
+        Double H3FontSize{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush H3Foreground{ get; set; };
+        Windows.UI.Text.FontWeight H3FontWeight{ get; set; };
+        Microsoft.UI.Xaml.Thickness H3Margin{ get; set; };
+        Double H4FontSize{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush H4Foreground{ get; set; };
+        Windows.UI.Text.FontWeight H4FontWeight{ get; set; };
+        Microsoft.UI.Xaml.Thickness H4Margin{ get; set; };
+        Double H5FontSize{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush H5Foreground{ get; set; };
+        Windows.UI.Text.FontWeight H5FontWeight{ get; set; };
+        Microsoft.UI.Xaml.Thickness H5Margin{ get; set; };
+        Double H6FontSize{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush H6Foreground{ get; set; };
+        Windows.UI.Text.FontWeight H6FontWeight{ get; set; };
+        Microsoft.UI.Xaml.Thickness H6Margin{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush InlineCodeBackground{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush InlineCodeForeground{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush InlineCodeBorderBrush{ get; set; };
+        Microsoft.UI.Xaml.Thickness InlineCodeBorderThickness{ get; set; };
+        Microsoft.UI.Xaml.CornerRadius InlineCodeCornerRadius{ get; set; };
+        Microsoft.UI.Xaml.Thickness InlineCodePadding{ get; set; };
+        Windows.UI.Text.FontWeight InlineCodeFontWeight{ get; set; };
+        Windows.UI.Text.FontWeight BoldFontWeight{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush CodeBlockBorderBrush{ get; set; };
+        Microsoft.UI.Xaml.Thickness CodeBlockBorderThickness{ get; set; };
+        Microsoft.UI.Xaml.Thickness CodeBlockPadding{ get; set; };
+        Microsoft.UI.Xaml.Thickness CodeBlockMargin{ get; set; };
+        Microsoft.UI.Xaml.CornerRadius CodeBlockCornerRadius{ get; set; };
+        Microsoft.UI.Xaml.Media.FontFamily CodeBlockFontFamily{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush CodeBlockForeground{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush HorizontalRuleBrush{ get; set; };
+        Double HorizontalRuleThickness{ get; set; };
+        Microsoft.UI.Xaml.Thickness HorizontalRuleMargin{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush LinkForeground{ get; set; };
+        Microsoft.UI.Xaml.Thickness ParagraphMargin{ get; set; };
+        Double ParagraphLineHeight{ get; set; };
+        Double ListBulletSpacing{ get; set; };
+        Double ListGutterWidth{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush QuoteBackground{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush QuoteBorderBrush{ get; set; };
+        Microsoft.UI.Xaml.Thickness QuoteBorderThickness{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush QuoteForeground{ get; set; };
+        Microsoft.UI.Xaml.Thickness QuoteMargin{ get; set; };
+        Microsoft.UI.Xaml.Thickness QuotePadding{ get; set; };
+        Microsoft.UI.Xaml.Thickness QuoteBarMargin{ get; set; };
+        Microsoft.UI.Xaml.CornerRadius QuoteCornerRadius{ get; set; };
+        Double ImageMaxWidth{ get; set; };
+        Double ImageMaxHeight{ get; set; };
+        Microsoft.UI.Xaml.Media.Stretch ImageStretch{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush TableHeadingBackground{ get; set; };
+        Microsoft.UI.Xaml.Media.Brush TableBorderBrush{ get; set; };
+        Double TableBorderThickness{ get; set; };
+        Microsoft.UI.Xaml.Thickness TableCellPadding{ get; set; };
+        Microsoft.UI.Xaml.Thickness TableMargin{ get; set; };
+        Microsoft.UI.Xaml.CornerRadius TableCornerRadius{ get; set; };
+        event Windows.Foundation.EventHandler<LinkClickedEventArgs> LinkClicked;
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty TextProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty IsTextSelectionEnabledProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty BaseUrlProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty ImageProviderProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H1FontSizeProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H1ForegroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H1FontWeightProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H1MarginProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H2FontSizeProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H2ForegroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H2FontWeightProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H2MarginProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H3FontSizeProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H3ForegroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H3FontWeightProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H3MarginProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H4FontSizeProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H4ForegroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H4FontWeightProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H4MarginProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H5FontSizeProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H5ForegroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H5FontWeightProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H5MarginProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H6FontSizeProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H6ForegroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H6FontWeightProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty H6MarginProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodeBackgroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodeForegroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodeBorderBrushProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodeBorderThicknessProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodeCornerRadiusProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodePaddingProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodeFontWeightProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty BoldFontWeightProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockBorderBrushProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockBorderThicknessProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockPaddingProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockMarginProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockCornerRadiusProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockFontFamilyProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockForegroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty HorizontalRuleBrushProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty HorizontalRuleThicknessProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty HorizontalRuleMarginProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty LinkForegroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty ParagraphMarginProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty ParagraphLineHeightProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty ListBulletSpacingProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty ListGutterWidthProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteBackgroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteBorderBrushProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteBorderThicknessProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteForegroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteMarginProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuotePaddingProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteBarMarginProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteCornerRadiusProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty ImageMaxWidthProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty ImageMaxHeightProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty ImageStretchProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty TableHeadingBackgroundProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty TableBorderBrushProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty TableBorderThicknessProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty TableCellPaddingProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty TableMarginProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty TableCornerRadiusProperty{ get; };
+    }
+
+    [Microsoft.UI.Xaml.Markup.ContentProperty(Name = "Text")]
+    [TemplatePart(Name = "PART_ScrollViewer", Type = Microsoft.UI.Xaml.Controls.ScrollViewer)]
+    [TemplatePart(Name = "PART_ContentSizer", Type = Microsoft.UI.Xaml.Controls.Grid)]
+    [TemplatePart(Name = "PART_SurfaceHost", Type = Microsoft.UI.Xaml.Controls.Grid)]
+    runtimeclass MarkdownView : Microsoft.UI.Xaml.Controls.Control
+    {
+        MarkdownView();
+        String Text{ get; set; };
+        void Append(String text);
+        void Reset();
+        Boolean AutoScrollToEnd{ get; set; };
+        String BaseUrl{ get; set; };
+        IImageProvider ImageProvider{ get; set; };
+        Boolean IsTextSelectionEnabled{ get; set; };
+        Boolean CanCopy{ get; };
+        void SelectAll();
+        void ClearSelection();
+        void Copy();
+        void ScrollToEnd();
+        event Windows.Foundation.EventHandler<LinkClickedEventArgs> LinkClicked;
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty TextProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty AutoScrollToEndProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty BaseUrlProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty ImageProviderProperty{ get; };
+        [noexcept] static Microsoft.UI.Xaml.DependencyProperty IsTextSelectionEnabledProperty{ get; };
+    }
+
+    runtimeclass LinkClickedEventArgs
+    {
+        LinkClickedEventArgs();
+        LinkClickedEventArgs(Windows.Foundation.Uri uri);
+        [noexcept] Windows.Foundation.Uri Uri{ get; };
+        Boolean Handled{ get; set; };
+    }
+
+    // The XAML metadata provider the host's generated XamlTypeInfo discovers (the XAML
+    // compiler looks for a class named XamlMetaDataProvider in each referenced component).
+    // Its default interface is the framework's IXamlMetadataProvider, not a private one.
+    runtimeclass XamlMetaDataProvider : Microsoft.UI.Xaml.Markup.IXamlMetadataProvider
+    {
+        XamlMetaDataProvider();
+    }
+}

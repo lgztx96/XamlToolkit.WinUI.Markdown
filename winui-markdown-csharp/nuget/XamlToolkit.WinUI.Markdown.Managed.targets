@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+	<PropertyGroup>
+		<WinUIToolkitWinMDPath>$(MSBuildThisFileDirectory)..\..\lib\native\XamlToolkit.WinUI.Markdown.winmd</WinUIToolkitWinMDPath>
+		<WinUIToolkitWinMDImplementationDllName>XamlToolkit.WinUI.Markdown.dll</WinUIToolkitWinMDImplementationDllName>
+	</PropertyGroup>
+
+	<PropertyGroup>
+		<WinUIToolkitPlatform Condition="$(RuntimeIdentifier.EndsWith('-x64'))">x64</WinUIToolkitPlatform>
+		<WinUIToolkitPlatform Condition="$(RuntimeIdentifier.EndsWith('-x86'))">x86</WinUIToolkitPlatform>
+		<WinUIToolkitPlatform Condition="$(RuntimeIdentifier.EndsWith('-arm64'))">arm64</WinUIToolkitPlatform>
+		<WinUIToolkitPlatform Condition="$(RuntimeIdentifier.EndsWith('-arm'))">arm</WinUIToolkitPlatform>
+	</PropertyGroup>
+
+	<PropertyGroup Condition="'$(WinUIToolkitPlatform)' == ''">
+		<WinUIToolkitPlatform Condition="'$(Platform)' == 'Win32'">x86</WinUIToolkitPlatform>
+		<WinUIToolkitPlatform Condition="'$(Platform)' != 'Win32'">$(Platform)</WinUIToolkitPlatform>
+		<WinUIToolkitPlatform Condition="'$(Platform)' == 'AnyCPU'"></WinUIToolkitPlatform>
+	</PropertyGroup>
+
+	<PropertyGroup>
+		<WinUIToolkitWarnNoPlatform Condition="'$(WinUIToolkitWarnNoPlatform)' == ''">true</WinUIToolkitWarnNoPlatform>
+	</PropertyGroup>
+
+	<PropertyGroup>
+		<XamlToolkitMarkdownVariant Condition="'$(XamlToolkitMarkdownVariant)' == ''">Slim</XamlToolkitMarkdownVariant>
+		<_XamlToolkitMarkdownVariantLower>$([System.String]::Copy('$(XamlToolkitMarkdownVariant)').ToLowerInvariant())</_XamlToolkitMarkdownVariantLower>
+		<WinUIToolkitVariantPath>$(MSBuildThisFileDirectory)..\..\lib\native\variants\$(_XamlToolkitMarkdownVariantLower)\win-$(WinUIToolkitPlatform)\XamlToolkit.WinUI.Markdown.dll</WinUIToolkitVariantPath>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<WindowsMetadataReference Include="$(WinUIToolkitWinMDPath)" Implementation="$(WinUIToolkitWinMDImplementationDllName)" />
+		<ReferenceCopyLocalPaths Include="$(WinUIToolkitVariantPath)" Condition="'$(WinUIToolkitPlatform)' != ''" />
+	</ItemGroup>
+
+	<Target Name="WinUIToolkitValidateMarkdownVariantManaged" BeforeTargets="BeforeBuild"
+		Condition="'$(_XamlToolkitMarkdownVariantLower)' != 'slim' and '$(_XamlToolkitMarkdownVariantLower)' != 'full'">
+		<Error Code="MDN0003"
+			Text="Unknown XamlToolkitMarkdownVariant '$(XamlToolkitMarkdownVariant)'. Use 'Slim' or 'Full'." />
+	</Target>
+
+	<Target Name="WinUIToolkitCopyMarkdownVariantManaged" AfterTargets="Build"
+		Condition="'$(WinUIToolkitPlatform)' != ''">
+		<Error Condition="!Exists('$(WinUIToolkitVariantPath)')" Code="MDN0004"
+			Text="The selected XamlToolkitMarkdownVariant '$(XamlToolkitMarkdownVariant)' has no native DLL at '$(WinUIToolkitVariantPath)'." />
+		<Copy SourceFiles="$(WinUIToolkitVariantPath)"
+			DestinationFiles="$(OutDir)XamlToolkit.WinUI.Markdown.dll" />
+	</Target>
+
+	<Target Name="WinUIToolkitWarnNoPlatform" BeforeTargets="BeforeBuild" Condition="'$(WinUIToolkitPlatform)' == '' and '$(WinUIToolkitWarnNoPlatform)' == 'true'">
+		<Warning
+			Code="DYXML0001"
+			Text="'XamlToolkit.WinUI.Markdown.dll' cannot be referenced correctly, because the project is being built as 'AnyCPU'. Please specify a specific platform (eg. 'x64'), publish with a RID (runtime identifier, eg. 'win-x64'), or set 'WinUIToolkitWarnNoPlatform' to suppress this warning (note: you'll need to manually handle referencing XamlToolkit.WinUI.Markdown.dll in that case)." />
+	</Target>
+
+</Project>

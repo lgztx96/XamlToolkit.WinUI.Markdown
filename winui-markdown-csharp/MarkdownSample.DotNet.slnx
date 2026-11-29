@@ -1,0 +1,9 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="MarkdownSample.DotNet/MarkdownSample.DotNet.csproj">
+    <Platform Project="x64" />
+  </Project>
+  <Project Path="XamlToolkit.WinUI.Markdown.Interop/XamlToolkit.WinUI.Markdown.Interop.csproj" />
+</Solution>

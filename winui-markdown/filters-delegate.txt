@@ -1,0 +1,6 @@
+// The one delegate whose `Invoke` this component calls.
+//
+// This pass is deliberately non-minimal: minimal-mode bindings hide the public
+// `Invoke` ("minimal delegates are framework-invoked"), but the control raises its
+// own `LinkClicked` event and has to call the application's handler.
+Windows::Foundation::EventHandler

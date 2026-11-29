@@ -1,0 +1,89 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The managed (C#) side of `XamlToolkit.WinUI.Markdown`: the CsWinRT projection of the
+    Rust component's `markdown.winmd` plus the piece a projection cannot carry - the
+    component's theme resources. The theme dictionary is *built by the Rust component's
+    build* (`cargo build` writes `XamlToolkit.WinUI.Markdown.pri` next to the DLL, with the
+    dictionary at `Files/XamlToolkit.WinUI.Markdown/Themes/Generic.xbf`); this project only
+    stages that PRI as its own, so XAML's `DefaultStyleKey` lookup finds the implicit style
+    and a consuming app has no XAML to merge.
+
+    An application consumes this project (or does the same three things itself):
+      * reference the component's `.winmd` (the projection is generated from it),
+      * keep `XamlToolkit.WinUI.Markdown.dll` and `XamlToolkit.WinUI.Markdown.pri` next to
+        the executable (activation by name and the theme resources),
+      * register the class in the app manifest (`activatableClass`, see the sample's
+        `app.manifest`).
+  -->
+
+  <PropertyGroup>
+    <!-- Single-targeted on purpose: a multi-targeted library gets an "outer" build pass
+         where the NuGet package props (and with them the Windows App SDK's
+         `CustomBeforeMicrosoftCommonTargets` chain) are not imported, which the SDK's own
+         MSIX build tools reject. Consumers multi-target by referencing the package. -->
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RuntimeIdentifier Condition="'$(PublishAot)' == 'true'">win-x64</RuntimeIdentifier>
+    <RootNamespace>XamlToolkit.WinUI.Markdown</RootNamespace>
+    <AssemblyName>XamlToolkit.WinUI.Markdown.Interop</AssemblyName>
+    <UseWinUI>true</UseWinUI>
+    <!-- The Windows App SDK's MSIX/WinUI target chain expects this (the same
+         property the toolkit samples set); single-project MSIX packaging is not used. -->
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <!-- The projection generator runs here (in the managed wrapper), not in the app: the
+         app consumes the projected types from this assembly. -->
+    <CsWinRTGenerateProjection>true</CsWinRTGenerateProjection>
+    <CsWinRTIncludes>XamlToolkit.WinUI.Markdown</CsWinRTIncludes>
+    <!-- The PRI "initial path" for the compiled XAML. XAML's default-style lookup asks for
+         `ms-resource:///Files/<type's metadata name>/Themes/Generic.xaml`; the type's
+         metadata name is the component's winmd (`XamlToolkit.WinUI.Markdown`), not this
+         wrapper's assembly name, and the Rust build already stores the dictionary at that
+         path. The property also names the library PRI (`XamlToolkit.WinUI.Markdown.pri`),
+         which is the file the Rust component produces and this project stages. -->
+    <AppxPriInitialPath>XamlToolkit.WinUI.Markdown</AppxPriInitialPath>
+    <!-- The theme PRI is built by the Rust component (see the target below); this project
+         must not generate its own (empty) one over it. `GetMrtPackagingOutputs` still
+         reports the PRI, so an application's resource build merges it. -->
+    <AppxGeneratePriEnabled>false</AppxGeneratePriEnabled>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
+    <!-- The meta package: restore pulls the matching Base/Foundation/
+         InteractiveExperiences/WinUI/Runtime split packages (the same graph the Rust
+         component's build script pins), so no project has to name a split package. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
+    <PackageReference Include="Microsoft.Windows.CsWinRT" Version="2.3.1" />
+  </ItemGroup>
+
+  <!-- The component's theme PRI comes from the Rust build (`Generic.xaml` -> XBF ->
+     `XamlToolkit.WinUI.Markdown.pri`, next to the DLL). Stage it as this library's PRI at
+     the path `ProjectPriFullPath` names, which is what `GetMrtPackagingOutputs` reports to
+     a referencing application - its resource build merges the dictionary, so the app gets
+     the implicit style with no XAML of its own. -->
+  <Target Name="StageComponentThemePri" BeforeTargets="GetMrtPackagingOutputs;PrepareForRun;Build" DependsOnTargets="BuildMarkdownComponent" Inputs="$(MarkdownComponentPri)" Outputs="$(ProjectPriFullPath)">
+    <Error Condition="!Exists('$(MarkdownComponentPri)')" Text="XamlToolkit.WinUI.Markdown: the component's theme PRI is missing: $(MarkdownComponentPri) (run `cargo build` in $(MarkdownComponentDir))." />
+    <MakeDir Directories="$(TargetDir)" />
+    <Copy SourceFiles="$(MarkdownComponentPri)" DestinationFiles="$(ProjectPriFullPath)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- Extra projection inputs: the restored WinUI metadata and the component's winmd.
+       Windows SDK contracts are discovered by the CsWinRT targets from the installed SDK. -->
+  <Target Name="MarkdownProjectionInputs" BeforeTargets="CsWinRTGenerateProjection">
+    <PropertyGroup>
+      <MarkdownWinUIMetadata Condition="'$(MarkdownWinUIMetadata)' == ''">$(NuGetPackageRoot)microsoft.windowsappsdk.winui/$(MarkdownWinUIVersion)/metadata</MarkdownWinUIMetadata>
+    </PropertyGroup>
+    <ItemGroup>
+      <CsWinRTInputs Include="$(MarkdownWinUIMetadata)/Microsoft.UI.Text.winmd" Condition="Exists('$(MarkdownWinUIMetadata)/Microsoft.UI.Text.winmd')" />
+      <CsWinRTInputs Include="$(MarkdownWinmd)" Condition="Exists('$(MarkdownWinmd)')" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup Condition="'$(EnableMsixTooling)'=='true'">
+    <ProjectCapability Include="Msix" />
+  </ItemGroup>
+
+</Project>

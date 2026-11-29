@@ -1,0 +1,152 @@
+// MIDL 3 syntax accepted by winmdgen.
+//
+// The grammar follows the MIDL 3 grammar used by the MIDL language server
+// (server/src/midl.pegjs), plus the extensions this compiler needs: named attribute
+// arguments, generic types, arrays, `requires`/`extends` lists and nested scope blocks.
+// Comments and preprocessor lines are trivia. `import` is an explicit declaration so
+// its errors point at the import line; type names exclude `void` and `event`, as in
+// the reference grammar. Extra semicolons after members are tolerated consistently as
+// empty declarations.
+
+WHITESPACE = _{ " " | "\t" | "\r\n" | "\r" | "\n" | BOM | COMMENT | PREPROCESSOR }
+
+BOM = @{ "\u{FEFF}" }
+COMMENT = @{ "//" ~ (!NEWLINE ~ ANY)* | "/*" ~ (!"*/" ~ ANY)* ~ "*/" }
+NEWLINE = @{ "\r\n" | "\n" | "\r" }
+PREPROCESSOR = @{ "#" ~ (!NEWLINE ~ ANY)* }
+
+IDENT_CONT = _{ ASCII_ALPHANUMERIC | "_" }
+identifier = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
+path = @{ identifier ~ ("." ~ identifier)* }
+
+file = { SOI ~ ((import_decl ~ ";"*) | (attributes? ~ namespace ~ ";"*))* ~ EOI }
+
+namespace = { namespace_kw ~ type_path ~ "{" ~ member* ~ "}" }
+
+member = {
+    (import_decl ~ ";"*) |
+    (attributes? ~ (typedef_decl | attribute_decl | class_decl | interface_decl | delegate_decl | enum_decl | struct_decl | apicontract_decl | namespace) ~ ";"*)
+}
+
+import_decl = { import_kw ~ string ~ ";" }
+
+// --- attributes ------------------------------------------------------------
+
+attributes = { attribute+ }
+
+attribute = { "[" ~ (applied_attribute ~ ("," ~ applied_attribute)* ~ ","?)? ~ "]" }
+
+applied_attribute = { path ~ ("(" ~ (attr_arg ~ ("," ~ attr_arg)* ~ ","?)? ~ ")")? }
+
+attr_arg = { named_arg | attr_value }
+
+named_arg = { identifier ~ "=" ~ attr_value }
+
+attr_value = { boolean | string | guid_literal | number | type }
+
+boolean = @{ ("true" | "false") ~ !IDENT_CONT }
+
+// MIDL 3 writes the IID of compiler-synthesized interfaces as a bare dashed GUID:
+// [interface_name("Example.IWidget", 4bce0016-dd47-4350-8cb0-e171600ac896)].
+guid_literal = @{
+    ASCII_HEX_DIGIT{8} ~ "-" ~ ASCII_HEX_DIGIT{4} ~ "-" ~ ASCII_HEX_DIGIT{4} ~ "-" ~
+    ASCII_HEX_DIGIT{4} ~ "-" ~ ASCII_HEX_DIGIT{12}
+}
+
+// --- declarations ----------------------------------------------------------
+
+typedef_decl = { typedef_kw ~ type ~ identifier ~ ";" }
+
+attribute_decl = { attribute_kw ~ identifier ~ ("{" ~ attribute_member* ~ "}" | ";") }
+attribute_member = { attributes? ~ (ctor_decl | field_decl | method_decl) ~ ";"* }
+
+class_decl = { static_kw? ~ unsealed_kw? ~ runtimeclass_kw ~ identifier ~ (":" ~ extends_list)? ~ ("{" ~ class_member* ~ "}" | ";") }
+
+extends_list = { extends_item ~ ("," ~ extends_item)* }
+extends_item = { attributes? ~ type }
+
+class_member = { attributes? ~ (ctor_decl | method_decl | property_decl | event_decl | scope_block | field_decl) ~ ";"* }
+
+ctor_decl = { protected_kw? ~ identifier ~ "(" ~ params? ~ ")" ~ ";" }
+
+method_decl = { overridable_kw? ~ protected_kw? ~ static_kw? ~ return_type ~ identifier ~ "(" ~ params? ~ ")" ~ ";" }
+
+property_decl = { overridable_kw? ~ static_kw? ~ type ~ identifier ~ "{" ~ accessor+ ~ "}" }
+
+accessor = { (get_kw | set_kw) ~ ";" }
+
+event_decl = { static_kw? ~ event_kw ~ type ~ identifier ~ ";" }
+
+scope_block = { "{" ~ class_member* ~ "}" }
+
+field_decl = { static_kw? ~ type ~ identifier ~ ("," ~ identifier)* ~ ";" }
+
+interface_decl = { interface_kw ~ identifier ~ (":" ~ extends_list)? ~ (requires_kw ~ type_list)? ~ ("{" ~ interface_member* ~ "}" | ";") }
+
+interface_member = { attributes? ~ (method_decl | property_decl | event_decl | field_decl) ~ ";"* }
+
+delegate_decl = { delegate_kw ~ return_type ~ identifier ~ "(" ~ params? ~ ")" ~ ";" }
+
+enum_decl = { enum_kw ~ identifier ~ ("{" ~ enum_values? ~ "}" | ";") }
+
+enum_values = { enum_value ~ ("," ~ enum_value)* ~ ","? }
+
+enum_value = { attributes? ~ ((identifier ~ enum_block) | enum_block | enum_member) }
+
+enum_block = { "{" ~ enum_values? ~ "}" }
+
+enum_member = { identifier ~ ("=" ~ number)? }
+
+struct_decl = { struct_kw ~ identifier ~ ("{" ~ struct_field* ~ "}" | ";") }
+
+struct_field = { attributes? ~ field_decl ~ ";"* }
+
+apicontract_decl = { apicontract_kw ~ identifier ~ ("{" ~ "}" | ";") }
+
+// --- types and expressions -------------------------------------------------
+
+type_list = { type ~ ("," ~ type)* }
+
+type = { type_path ~ ("<" ~ type ~ ("," ~ type)* ~ ">")? ~ array_spec? }
+
+// A type name cannot be `void` or the `event` keyword, matching the reference
+// grammar's `typeName = (!voidType) namespacedIdentifier` and its `kw = eventKW` rule.
+// `void` is only valid as a return type, handled by `return_type`.
+type_path = @{ type_segment ~ ("." ~ type_segment)* }
+type_segment = @{ !void_kw ~ !event_kw ~ identifier }
+
+array_spec = { "[" ~ "]" }
+
+return_type = { void_kw | type }
+
+params = { param ~ ("," ~ param)* }
+
+param = { attributes? ~ (out_kw | ref_kw)? ~ type ~ identifier }
+
+string = @{ "\"" ~ ("\\" ~ ANY | !"\"" ~ ANY)* ~ "\"" }
+
+number = @{ "-"? ~ ("0x" ~ ASCII_HEX_DIGIT+ | ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)?) }
+
+// --- keywords --------------------------------------------------------------
+
+namespace_kw = @{ "namespace" ~ !IDENT_CONT }
+import_kw = @{ "import" ~ !IDENT_CONT }
+static_kw = @{ "static" ~ !IDENT_CONT }
+unsealed_kw = @{ "unsealed" ~ !IDENT_CONT }
+runtimeclass_kw = @{ "runtimeclass" ~ !IDENT_CONT }
+interface_kw = @{ "interface" ~ !IDENT_CONT }
+requires_kw = @{ "requires" ~ !IDENT_CONT }
+typedef_kw = @{ "typedef" ~ !IDENT_CONT }
+attribute_kw = @{ "attribute" ~ !IDENT_CONT }
+delegate_kw = @{ "delegate" ~ !IDENT_CONT }
+enum_kw = @{ "enum" ~ !IDENT_CONT }
+struct_kw = @{ "struct" ~ !IDENT_CONT }
+apicontract_kw = @{ "apicontract" ~ !IDENT_CONT }
+overridable_kw = @{ "overridable" ~ !IDENT_CONT }
+protected_kw = @{ "protected" ~ !IDENT_CONT }
+event_kw = @{ "event" ~ !IDENT_CONT }
+get_kw = @{ "get" ~ !IDENT_CONT }
+set_kw = @{ "set" ~ !IDENT_CONT }
+out_kw = @{ "out" ~ !IDENT_CONT }
+ref_kw = @{ "ref" ~ !IDENT_CONT }
+void_kw = @{ "void" ~ !IDENT_CONT }

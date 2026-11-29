@@ -1,0 +1,27 @@
+[package]
+name = "winmdgen"
+version = "0.1.0"
+edition = "2021"
+description = "Compiles the markdown component's IDL into a WinRT .winmd (runtimeclass member rows included)."
+
+[lib]
+name = "winmdgen"
+path = "src/lib.rs"
+
+[[bin]]
+name = "winmdgen"
+path = "src/main.rs"
+
+[dependencies]
+windows-metadata = "0.100.0"
+pest = "2"
+pest_derive = "2"
+
+# Same one-line fix as the component's manifest: named attribute arguments of type
+# `System.Type` are serialized with SERIALIZATION_TYPE_TYPE (0x50) instead of panicking.
+[patch.crates-io]
+windows-metadata = { path = "../../vendor/windows-metadata" }
+
+[dependencies.clap]
+version = "4"
+features = ["derive"]

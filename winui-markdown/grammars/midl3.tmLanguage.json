@@ -1,0 +1,127 @@
+{
+  "name": "midl3",
+  "scopeName": "source.midl3",
+  "patterns": [
+    { "include": "#import" },
+    { "include": "#preprocessor" },
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#number" },
+    { "include": "#namespace" },
+    { "include": "#enumDecl" },
+    { "include": "#type" },
+    { "include": "#keywords" },
+    { "include": "#builtinTypes" },
+    { "include": "#functionDecl" },
+    { "include": "#propertyAccessor" },
+    { "include": "#parameter" },
+    { "include": "#member" },
+    { "include": "#attribute" },
+    { "include": "#identifier" }
+  ],
+  "repository": {
+    "import": {
+      "name": "keyword.control.import",
+      "match": "\\bimport\\b"
+    },
+    "preprocessor": {
+      "name": "keyword.control",
+      "match": "#(include|define|ifdef|ifndef|if|elif|else|endif|pragma)"
+    },
+    "comment": {
+      "patterns": [
+        { "include": "#commentLine" },
+        { "include": "#commentBlock" }
+      ]
+    },
+    "commentLine": {
+      "match": "//.*",
+      "name": "comment.line.double-slash"
+    },
+    "commentBlock": {
+      "begin": "/\\*",
+      "end": "\\*/",
+      "name": "comment.block"
+    },
+    "string": {
+      "name": "string.quoted.double",
+      "begin": "\"",
+      "end": "\""
+    },
+    "number": {
+      "name": "constant.numeric",
+      "match": "\\b\\d+(\\.\\d+)?\\b"
+    },
+    "type": {
+      "name": "storage.type",
+      "match": "\\b(namespace|runtimeclass|interface|enum|struct|delegate|event|class|unsealed|void)\\b"
+    },
+    "enumDecl": {
+      "begin": "\\b(enum)\\s+(\\w[\\w\\d_]*)",
+      "beginCaptures": {
+        "1": { "name": "storage.type" },
+        "2": { "name": "entity.name.type" }
+      },
+      "end": "\\}",
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#string" },
+        { "include": "#attribute" },
+        { "include": "#number" },
+        { "match": "\\b([A-Za-z_]\\w*)", "name": "variable.other.enummember" }
+      ]
+    },
+    "namespace": {
+      "match": "\\b(namespace)\\s+(\\w[\\w\\d_]*)",
+      "captures": {
+        "1": { "name": "storage.type" },
+        "2": { "name": "entity.name.type" }
+      }
+    },
+    "keywords": {
+      "name": "keyword.other",
+      "match": "\\b(overridable|static|protected|abstract|virtual|sealed|unsealed|public|private|partial|readonly|const|volatile)\\b"
+    },
+    "builtinTypes": {
+      "name": "storage.type.builtin",
+      "match": "\\b(Int8|Int16|Int32|Int64|UInt8|UInt16|UInt32|UInt64|Char|String|Single|Double|Boolean|Guid)\\b"
+    },
+    "functionDecl": {
+      "name": "entity.name.function",
+      "match": "\\b(\\w[\\w\\d_]*)\\s*(?=\\()"
+    },
+    "identifier": {
+      "match": "(\\w[\\w\\d_]*\\.)*(\\w[\\w\\d_]*)",
+      "name": "entity.name.type"
+    },
+    "propertyAccessor": {
+      "name": "entity.name.function",
+      "match": "\\b(get|set)\\b"
+    },
+    "parameter": {
+      "name": "variable.parameter.function",
+      "match": "(?<=[\\s(,])([A-Za-z_]\\w*)\\s*(?=[,)])"
+    },
+    "member": {
+      "name": "variable.other.member",
+      "match": "(?<=[\\s])([A-Za-z_]\\w*)\\s*(?=[;,=])"
+    },
+    "attribute": {
+      "name": "meta.attribute.midl3",
+      "begin": "\\[",
+      "end": "\\]",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.attribute.begin" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.attribute.end" }
+      },
+      "patterns": [
+        { "include": "#identifier" },
+        { "include": "#builtinTypes" },
+        { "include": "#string" },
+        { "include": "#comment" }
+      ]
+    }
+  }
+}
