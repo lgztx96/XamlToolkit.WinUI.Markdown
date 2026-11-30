@@ -1,6 +1,14 @@
 # XamlToolkit.WinUI.Markdown
 
-Two WinUI 3 Markdown controls implemented in Rust, with C#/WinRT and C++/WinRT projections.
+# XamlToolkit.WinUI.Markdown
+
+**Part of [XamlToolkit.WinUI](https://github.com/lgztx96/CommunityToolkit.WinUI)**
+
+XamlToolkit.WinUI.Markdown is an independently maintained sub-project of [XamlToolkit.WinUI](https://github.com/lgztx96/CommunityToolkit.WinUI), providing native WinUI 3 Markdown controls implemented in Rust.
+
+It is maintained in a separate repository with its own release cycle and NuGet package.
+
+Two WinUI 3 Markdown controls with C#/WinRT and C++/WinRT projections:
 
 <p align="center">
   <img src="Sample.png" alt="The Markdown for WinUI sample app" width="900" />
