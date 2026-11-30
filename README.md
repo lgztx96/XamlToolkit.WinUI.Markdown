@@ -25,7 +25,7 @@ Use a concrete platform (`x64`, `x86` or `ARM64`), not `AnyCPU`.
 ```xml
 <Page
     xmlns:md="using:XamlToolkit.WinUI.Markdown">
-    <md:MarkdownTextBlock x:Name="Markdown" />
+    <md:MarkdownView x:Name="Markdown" />
 </Page>
 ```
 
