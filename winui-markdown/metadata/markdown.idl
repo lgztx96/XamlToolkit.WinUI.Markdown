@@ -1,204 +1,379 @@
 // XamlToolkit.WinUI.Markdown - the component's IDL, the source of its WinRT metadata.
+// Documentation comments (`///`) become the component's IntelliSense XML.
 
 namespace XamlToolkit.WinUI.Markdown
 {
+    /// Resolves images referenced by Markdown.
     interface IImageProvider
     {
+        /// <summary>Resolves an image URI to a stream.</summary>
+        /// <param name="uri">The URI of the image to resolve.</param>
         Windows.Foundation.IAsyncOperation<Windows.Storage.Streams.IRandomAccessStream> GetImageAsync(Windows.Foundation.Uri uri);
     }
 
    // Private bridge so one UIA text range can compare itself with another one created by
    // the same MarkdownView automation provider.
+   /// Exposes the offsets of a UI Automation text range.
    interface IMarkdownTextRangeOffsets
    {
+       /// Gets the start offset of the text range.
        Int32 Start{ get; };
+       /// Gets the end offset of the text range.
        Int32 End{ get; };
    }
 
+    /// Renders Markdown with a XAML text block.
     [Microsoft.UI.Xaml.Markup.ContentProperty(Name = "Text")]
     [TemplatePart(Name = "PART_MarkdownContainer", Type = Microsoft.UI.Xaml.Controls.Grid)]
     runtimeclass MarkdownTextBlock : Microsoft.UI.Xaml.Controls.Control
     {
+        /// Initializes a new instance of the MarkdownTextBlock class.
         MarkdownTextBlock();
+        /// Gets or sets the Markdown text to display.
         String Text{ get; set; };
+        /// Gets or sets a value indicating whether the user can select text.
         Boolean IsTextSelectionEnabled{ get; set; };
+        /// Gets or sets the base URL used to resolve relative links and images.
         String BaseUrl{ get; set; };
+        /// Gets or sets the provider used to resolve images.
         IImageProvider ImageProvider{ get; set; };
+        /// Gets or sets the font size used for level-1 headings.
         Double H1FontSize{ get; set; };
+        /// Gets or sets the foreground brush used for level-1 headings.
         Microsoft.UI.Xaml.Media.Brush H1Foreground{ get; set; };
+        /// Gets or sets the font weight used for level-1 headings.
         Windows.UI.Text.FontWeight H1FontWeight{ get; set; };
+        /// Gets or sets the margin around level-1 headings.
         Microsoft.UI.Xaml.Thickness H1Margin{ get; set; };
+        /// Gets or sets the font size used for level-2 headings.
         Double H2FontSize{ get; set; };
+        /// Gets or sets the foreground brush used for level-2 headings.
         Microsoft.UI.Xaml.Media.Brush H2Foreground{ get; set; };
+        /// Gets or sets the font weight used for level-2 headings.
         Windows.UI.Text.FontWeight H2FontWeight{ get; set; };
+        /// Gets or sets the margin around level-2 headings.
         Microsoft.UI.Xaml.Thickness H2Margin{ get; set; };
+        /// Gets or sets the font size used for level-3 headings.
         Double H3FontSize{ get; set; };
+        /// Gets or sets the foreground brush used for level-3 headings.
         Microsoft.UI.Xaml.Media.Brush H3Foreground{ get; set; };
+        /// Gets or sets the font weight used for level-3 headings.
         Windows.UI.Text.FontWeight H3FontWeight{ get; set; };
+        /// Gets or sets the margin around level-3 headings.
         Microsoft.UI.Xaml.Thickness H3Margin{ get; set; };
+        /// Gets or sets the font size used for level-4 headings.
         Double H4FontSize{ get; set; };
+        /// Gets or sets the foreground brush used for level-4 headings.
         Microsoft.UI.Xaml.Media.Brush H4Foreground{ get; set; };
+        /// Gets or sets the font weight used for level-4 headings.
         Windows.UI.Text.FontWeight H4FontWeight{ get; set; };
+        /// Gets or sets the margin around level-4 headings.
         Microsoft.UI.Xaml.Thickness H4Margin{ get; set; };
+        /// Gets or sets the font size used for level-5 headings.
         Double H5FontSize{ get; set; };
+        /// Gets or sets the foreground brush used for level-5 headings.
         Microsoft.UI.Xaml.Media.Brush H5Foreground{ get; set; };
+        /// Gets or sets the font weight used for level-5 headings.
         Windows.UI.Text.FontWeight H5FontWeight{ get; set; };
+        /// Gets or sets the margin around level-5 headings.
         Microsoft.UI.Xaml.Thickness H5Margin{ get; set; };
+        /// Gets or sets the font size used for level-6 headings.
         Double H6FontSize{ get; set; };
+        /// Gets or sets the foreground brush used for level-6 headings.
         Microsoft.UI.Xaml.Media.Brush H6Foreground{ get; set; };
+        /// Gets or sets the font weight used for level-6 headings.
         Windows.UI.Text.FontWeight H6FontWeight{ get; set; };
+        /// Gets or sets the margin around level-6 headings.
         Microsoft.UI.Xaml.Thickness H6Margin{ get; set; };
+        /// Gets or sets the background brush for inline code.
         Microsoft.UI.Xaml.Media.Brush InlineCodeBackground{ get; set; };
+        /// Gets or sets the foreground brush for inline code.
         Microsoft.UI.Xaml.Media.Brush InlineCodeForeground{ get; set; };
+        /// Gets or sets the border brush for inline code.
         Microsoft.UI.Xaml.Media.Brush InlineCodeBorderBrush{ get; set; };
+        /// Gets or sets the border thickness for inline code.
         Microsoft.UI.Xaml.Thickness InlineCodeBorderThickness{ get; set; };
+        /// Gets or sets the corner radius for inline code.
         Microsoft.UI.Xaml.CornerRadius InlineCodeCornerRadius{ get; set; };
+        /// Gets or sets the padding for inline code.
         Microsoft.UI.Xaml.Thickness InlineCodePadding{ get; set; };
+        /// Gets or sets the font weight for inline code.
         Windows.UI.Text.FontWeight InlineCodeFontWeight{ get; set; };
+        /// Gets or sets the font weight used for bold text.
         Windows.UI.Text.FontWeight BoldFontWeight{ get; set; };
+        /// Gets or sets the border brush for code blocks.
         Microsoft.UI.Xaml.Media.Brush CodeBlockBorderBrush{ get; set; };
+        /// Gets or sets the border thickness for code blocks.
         Microsoft.UI.Xaml.Thickness CodeBlockBorderThickness{ get; set; };
+        /// Gets or sets the padding for code blocks.
         Microsoft.UI.Xaml.Thickness CodeBlockPadding{ get; set; };
+        /// Gets or sets the margin around code blocks.
         Microsoft.UI.Xaml.Thickness CodeBlockMargin{ get; set; };
+        /// Gets or sets the corner radius for code blocks.
         Microsoft.UI.Xaml.CornerRadius CodeBlockCornerRadius{ get; set; };
+        /// Gets or sets the font family for code blocks.
         Microsoft.UI.Xaml.Media.FontFamily CodeBlockFontFamily{ get; set; };
+        /// Gets or sets the foreground brush for code blocks.
         Microsoft.UI.Xaml.Media.Brush CodeBlockForeground{ get; set; };
+        /// Gets or sets the brush used to draw horizontal rules.
         Microsoft.UI.Xaml.Media.Brush HorizontalRuleBrush{ get; set; };
+        /// Gets or sets the thickness of horizontal rules.
         Double HorizontalRuleThickness{ get; set; };
+        /// Gets or sets the margin around horizontal rules.
         Microsoft.UI.Xaml.Thickness HorizontalRuleMargin{ get; set; };
+        /// Gets or sets the foreground brush for links.
         Microsoft.UI.Xaml.Media.Brush LinkForeground{ get; set; };
+        /// Gets or sets the margin around paragraphs.
         Microsoft.UI.Xaml.Thickness ParagraphMargin{ get; set; };
+        /// Gets or sets the line height for paragraphs.
         Double ParagraphLineHeight{ get; set; };
+        /// Gets or sets the spacing between list bullets and list items.
         Double ListBulletSpacing{ get; set; };
+        /// Gets or sets the gutter width for list markers.
         Double ListGutterWidth{ get; set; };
+        /// Gets or sets the background brush for block quotes.
         Microsoft.UI.Xaml.Media.Brush QuoteBackground{ get; set; };
+        /// Gets or sets the border brush for block quotes.
         Microsoft.UI.Xaml.Media.Brush QuoteBorderBrush{ get; set; };
+        /// Gets or sets the border thickness for block quotes.
         Microsoft.UI.Xaml.Thickness QuoteBorderThickness{ get; set; };
+        /// Gets or sets the foreground brush for block quotes.
         Microsoft.UI.Xaml.Media.Brush QuoteForeground{ get; set; };
+        /// Gets or sets the margin around block quotes.
         Microsoft.UI.Xaml.Thickness QuoteMargin{ get; set; };
+        /// Gets or sets the padding for block quotes.
         Microsoft.UI.Xaml.Thickness QuotePadding{ get; set; };
+        /// Gets or sets the margin around the quote bar.
         Microsoft.UI.Xaml.Thickness QuoteBarMargin{ get; set; };
+        /// Gets or sets the corner radius for block quotes.
         Microsoft.UI.Xaml.CornerRadius QuoteCornerRadius{ get; set; };
+        /// Gets or sets the maximum width of images.
         Double ImageMaxWidth{ get; set; };
+        /// Gets or sets the maximum height of images.
         Double ImageMaxHeight{ get; set; };
+        /// Gets or sets how images are stretched.
         Microsoft.UI.Xaml.Media.Stretch ImageStretch{ get; set; };
+        /// Gets or sets the background brush for table headings.
         Microsoft.UI.Xaml.Media.Brush TableHeadingBackground{ get; set; };
+        /// Gets or sets the border brush for tables.
         Microsoft.UI.Xaml.Media.Brush TableBorderBrush{ get; set; };
+        /// Gets or sets the border thickness for tables.
         Double TableBorderThickness{ get; set; };
+        /// Gets or sets the padding of table cells.
         Microsoft.UI.Xaml.Thickness TableCellPadding{ get; set; };
+        /// Gets or sets the margin around tables.
         Microsoft.UI.Xaml.Thickness TableMargin{ get; set; };
+        /// Gets or sets the corner radius for tables.
         Microsoft.UI.Xaml.CornerRadius TableCornerRadius{ get; set; };
+        /// Occurs when a link is clicked.
         event Windows.Foundation.EventHandler<LinkClickedEventArgs> LinkClicked;
+        /// Identifies the Text dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty TextProperty{ get; };
+        /// Identifies the IsTextSelectionEnabled dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty IsTextSelectionEnabledProperty{ get; };
+        /// Identifies the BaseUrl dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty BaseUrlProperty{ get; };
+        /// Identifies the ImageProvider dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty ImageProviderProperty{ get; };
+        /// Identifies the H1FontSize dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H1FontSizeProperty{ get; };
+        /// Identifies the H1Foreground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H1ForegroundProperty{ get; };
+        /// Identifies the H1FontWeight dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H1FontWeightProperty{ get; };
+        /// Identifies the H1Margin dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H1MarginProperty{ get; };
+        /// Identifies the H2FontSize dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H2FontSizeProperty{ get; };
+        /// Identifies the H2Foreground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H2ForegroundProperty{ get; };
+        /// Identifies the H2FontWeight dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H2FontWeightProperty{ get; };
+        /// Identifies the H2Margin dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H2MarginProperty{ get; };
+        /// Identifies the H3FontSize dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H3FontSizeProperty{ get; };
+        /// Identifies the H3Foreground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H3ForegroundProperty{ get; };
+        /// Identifies the H3FontWeight dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H3FontWeightProperty{ get; };
+        /// Identifies the H3Margin dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H3MarginProperty{ get; };
+        /// Identifies the H4FontSize dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H4FontSizeProperty{ get; };
+        /// Identifies the H4Foreground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H4ForegroundProperty{ get; };
+        /// Identifies the H4FontWeight dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H4FontWeightProperty{ get; };
+        /// Identifies the H4Margin dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H4MarginProperty{ get; };
+        /// Identifies the H5FontSize dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H5FontSizeProperty{ get; };
+        /// Identifies the H5Foreground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H5ForegroundProperty{ get; };
+        /// Identifies the H5FontWeight dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H5FontWeightProperty{ get; };
+        /// Identifies the H5Margin dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H5MarginProperty{ get; };
+        /// Identifies the H6FontSize dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H6FontSizeProperty{ get; };
+        /// Identifies the H6Foreground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H6ForegroundProperty{ get; };
+        /// Identifies the H6FontWeight dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H6FontWeightProperty{ get; };
+        /// Identifies the H6Margin dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty H6MarginProperty{ get; };
+        /// Identifies the InlineCodeBackground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodeBackgroundProperty{ get; };
+        /// Identifies the InlineCodeForeground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodeForegroundProperty{ get; };
+        /// Identifies the InlineCodeBorderBrush dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodeBorderBrushProperty{ get; };
+        /// Identifies the InlineCodeBorderThickness dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodeBorderThicknessProperty{ get; };
+        /// Identifies the InlineCodeCornerRadius dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodeCornerRadiusProperty{ get; };
+        /// Identifies the InlineCodePadding dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodePaddingProperty{ get; };
+        /// Identifies the InlineCodeFontWeight dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty InlineCodeFontWeightProperty{ get; };
+        /// Identifies the BoldFontWeight dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty BoldFontWeightProperty{ get; };
+        /// Identifies the CodeBlockBorderBrush dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockBorderBrushProperty{ get; };
+        /// Identifies the CodeBlockBorderThickness dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockBorderThicknessProperty{ get; };
+        /// Identifies the CodeBlockPadding dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockPaddingProperty{ get; };
+        /// Identifies the CodeBlockMargin dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockMarginProperty{ get; };
+        /// Identifies the CodeBlockCornerRadius dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockCornerRadiusProperty{ get; };
+        /// Identifies the CodeBlockFontFamily dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockFontFamilyProperty{ get; };
+        /// Identifies the CodeBlockForeground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty CodeBlockForegroundProperty{ get; };
+        /// Identifies the HorizontalRuleBrush dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty HorizontalRuleBrushProperty{ get; };
+        /// Identifies the HorizontalRuleThickness dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty HorizontalRuleThicknessProperty{ get; };
+        /// Identifies the HorizontalRuleMargin dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty HorizontalRuleMarginProperty{ get; };
+        /// Identifies the LinkForeground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty LinkForegroundProperty{ get; };
+        /// Identifies the ParagraphMargin dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty ParagraphMarginProperty{ get; };
+        /// Identifies the ParagraphLineHeight dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty ParagraphLineHeightProperty{ get; };
+        /// Identifies the ListBulletSpacing dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty ListBulletSpacingProperty{ get; };
+        /// Identifies the ListGutterWidth dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty ListGutterWidthProperty{ get; };
+        /// Identifies the QuoteBackground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteBackgroundProperty{ get; };
+        /// Identifies the QuoteBorderBrush dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteBorderBrushProperty{ get; };
+        /// Identifies the QuoteBorderThickness dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteBorderThicknessProperty{ get; };
+        /// Identifies the QuoteForeground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteForegroundProperty{ get; };
+        /// Identifies the QuoteMargin dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteMarginProperty{ get; };
+        /// Identifies the QuotePadding dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuotePaddingProperty{ get; };
+        /// Identifies the QuoteBarMargin dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteBarMarginProperty{ get; };
+        /// Identifies the QuoteCornerRadius dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty QuoteCornerRadiusProperty{ get; };
+        /// Identifies the ImageMaxWidth dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty ImageMaxWidthProperty{ get; };
+        /// Identifies the ImageMaxHeight dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty ImageMaxHeightProperty{ get; };
+        /// Identifies the ImageStretch dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty ImageStretchProperty{ get; };
+        /// Identifies the TableHeadingBackground dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty TableHeadingBackgroundProperty{ get; };
+        /// Identifies the TableBorderBrush dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty TableBorderBrushProperty{ get; };
+        /// Identifies the TableBorderThickness dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty TableBorderThicknessProperty{ get; };
+        /// Identifies the TableCellPadding dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty TableCellPaddingProperty{ get; };
+        /// Identifies the TableMargin dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty TableMarginProperty{ get; };
+        /// Identifies the TableCornerRadius dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty TableCornerRadiusProperty{ get; };
     }
 
+    /// Renders Markdown with a Direct2D surface and supports text selection.
     [Microsoft.UI.Xaml.Markup.ContentProperty(Name = "Text")]
     [TemplatePart(Name = "PART_ScrollViewer", Type = Microsoft.UI.Xaml.Controls.ScrollViewer)]
     [TemplatePart(Name = "PART_ContentSizer", Type = Microsoft.UI.Xaml.Controls.Grid)]
     [TemplatePart(Name = "PART_SurfaceHost", Type = Microsoft.UI.Xaml.Controls.Grid)]
     runtimeclass MarkdownView : Microsoft.UI.Xaml.Controls.Control
     {
+        /// Initializes a new instance of the MarkdownView class.
         MarkdownView();
+        /// Gets or sets the Markdown text to display.
         String Text{ get; set; };
+        /// <summary>Appends Markdown text to the document.</summary>
+        /// <param name="text">The Markdown text to append.</param>
         void Append(String text);
+        /// Clears the document.
         void Reset();
+        /// Gets or sets a value indicating whether the view scrolls to the end when text is appended.
         Boolean AutoScrollToEnd{ get; set; };
+        /// Gets or sets the base URL used to resolve relative links and images.
         String BaseUrl{ get; set; };
+        /// Gets or sets the provider used to resolve images.
         IImageProvider ImageProvider{ get; set; };
+        /// Gets or sets a value indicating whether the user can select text.
         Boolean IsTextSelectionEnabled{ get; set; };
+        /// Gets a value indicating whether the current selection can be copied.
         Boolean CanCopy{ get; };
+        /// Selects all text in the document.
         void SelectAll();
+        /// Clears the current text selection.
         void ClearSelection();
+        /// Copies the current selection to the clipboard.
         void Copy();
+        /// Scrolls to the end of the document.
         void ScrollToEnd();
+        /// Occurs when a link is clicked.
         event Windows.Foundation.EventHandler<LinkClickedEventArgs> LinkClicked;
+        /// Identifies the Text dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty TextProperty{ get; };
+        /// Identifies the AutoScrollToEnd dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty AutoScrollToEndProperty{ get; };
+        /// Identifies the BaseUrl dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty BaseUrlProperty{ get; };
+        /// Identifies the ImageProvider dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty ImageProviderProperty{ get; };
+        /// Identifies the IsTextSelectionEnabled dependency property.
         [noexcept] static Microsoft.UI.Xaml.DependencyProperty IsTextSelectionEnabledProperty{ get; };
     }
 
+    /// Provides data for the LinkClicked event.
     runtimeclass LinkClickedEventArgs
     {
+        /// Initializes a new instance of the LinkClickedEventArgs class.
         LinkClickedEventArgs();
+        /// <summary>Initializes a new instance of the LinkClickedEventArgs class for a URI.</summary>
+        /// <param name="uri">The URI of the clicked link.</param>
         LinkClickedEventArgs(Windows.Foundation.Uri uri);
+        /// Gets the URI of the clicked link.
         [noexcept] Windows.Foundation.Uri Uri{ get; };
+        /// Gets or sets a value indicating whether the link click has been handled.
         Boolean Handled{ get; set; };
     }
 
     // The XAML metadata provider the host's generated XamlTypeInfo discovers (the XAML
     // compiler looks for a class named XamlMetaDataProvider in each referenced component).
     // Its default interface is the framework's IXamlMetadataProvider, not a private one.
+    /// Provides XAML metadata for the component's types.
     runtimeclass XamlMetaDataProvider : Microsoft.UI.Xaml.Markup.IXamlMetadataProvider
     {
+        /// Initializes a new instance of the XamlMetaDataProvider class.
         XamlMetaDataProvider();
     }
 }

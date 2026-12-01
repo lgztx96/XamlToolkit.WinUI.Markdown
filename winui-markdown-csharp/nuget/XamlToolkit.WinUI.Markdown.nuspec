@@ -37,6 +37,7 @@
 		<file target="lib\native\variants\full\win-arm64\XamlToolkit.WinUI.Markdown.dll"  src="..\..\winui-markdown\target\variants\full\arm64\xamltoolkit_winui_markdown.dll" />
 
 		<file target="lib\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.Interop.dll" src="..\XamlToolkit.WinUI.Markdown.Interop\bin\Release\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.Interop.dll" />
+		<file target="lib\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.Interop.xml" src="XamlToolkit.WinUI.Markdown.Interop.xml" />
 		<file target="lib\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.Interop.pri" src="..\XamlToolkit.WinUI.Markdown.Interop\bin\Release\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.pri" />
 		<file target="lib\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.Interop.pdb" src="..\XamlToolkit.WinUI.Markdown.Interop\bin\Release\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.Interop.pdb" />
 	</files>

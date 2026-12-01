@@ -1,0 +1,515 @@
+<?xml version="1.0" encoding="utf-8"?>
+<doc>
+    <assembly>
+        <name>XamlToolkit.WinUI.Markdown.Interop</name>
+    </assembly>
+    <members>
+        <member name="T:XamlToolkit.WinUI.Markdown.MarkdownTextBlock">
+            <summary>Renders Markdown with a XAML text block.</summary>
+        </member>
+        <member name="M:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.#ctor">
+            <summary>Initializes a new instance of the MarkdownTextBlock class.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.Text">
+            <summary>Gets or sets the Markdown text to display.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.IsTextSelectionEnabled">
+            <summary>Gets or sets a value indicating whether the user can select text.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.BaseUrl">
+            <summary>Gets or sets the base URL used to resolve relative links and images.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ImageProvider">
+            <summary>Gets or sets the provider used to resolve images.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H1FontSize">
+            <summary>Gets or sets the font size used for level-1 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H1Foreground">
+            <summary>Gets or sets the foreground brush used for level-1 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H1FontWeight">
+            <summary>Gets or sets the font weight used for level-1 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H1Margin">
+            <summary>Gets or sets the margin around level-1 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H2FontSize">
+            <summary>Gets or sets the font size used for level-2 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H2Foreground">
+            <summary>Gets or sets the foreground brush used for level-2 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H2FontWeight">
+            <summary>Gets or sets the font weight used for level-2 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H2Margin">
+            <summary>Gets or sets the margin around level-2 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H3FontSize">
+            <summary>Gets or sets the font size used for level-3 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H3Foreground">
+            <summary>Gets or sets the foreground brush used for level-3 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H3FontWeight">
+            <summary>Gets or sets the font weight used for level-3 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H3Margin">
+            <summary>Gets or sets the margin around level-3 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H4FontSize">
+            <summary>Gets or sets the font size used for level-4 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H4Foreground">
+            <summary>Gets or sets the foreground brush used for level-4 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H4FontWeight">
+            <summary>Gets or sets the font weight used for level-4 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H4Margin">
+            <summary>Gets or sets the margin around level-4 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H5FontSize">
+            <summary>Gets or sets the font size used for level-5 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H5Foreground">
+            <summary>Gets or sets the foreground brush used for level-5 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H5FontWeight">
+            <summary>Gets or sets the font weight used for level-5 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H5Margin">
+            <summary>Gets or sets the margin around level-5 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H6FontSize">
+            <summary>Gets or sets the font size used for level-6 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H6Foreground">
+            <summary>Gets or sets the foreground brush used for level-6 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H6FontWeight">
+            <summary>Gets or sets the font weight used for level-6 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H6Margin">
+            <summary>Gets or sets the margin around level-6 headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodeBackground">
+            <summary>Gets or sets the background brush for inline code.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodeForeground">
+            <summary>Gets or sets the foreground brush for inline code.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodeBorderBrush">
+            <summary>Gets or sets the border brush for inline code.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodeBorderThickness">
+            <summary>Gets or sets the border thickness for inline code.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodeCornerRadius">
+            <summary>Gets or sets the corner radius for inline code.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodePadding">
+            <summary>Gets or sets the padding for inline code.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodeFontWeight">
+            <summary>Gets or sets the font weight for inline code.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.BoldFontWeight">
+            <summary>Gets or sets the font weight used for bold text.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockBorderBrush">
+            <summary>Gets or sets the border brush for code blocks.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockBorderThickness">
+            <summary>Gets or sets the border thickness for code blocks.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockPadding">
+            <summary>Gets or sets the padding for code blocks.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockMargin">
+            <summary>Gets or sets the margin around code blocks.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockCornerRadius">
+            <summary>Gets or sets the corner radius for code blocks.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockFontFamily">
+            <summary>Gets or sets the font family for code blocks.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockForeground">
+            <summary>Gets or sets the foreground brush for code blocks.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.HorizontalRuleBrush">
+            <summary>Gets or sets the brush used to draw horizontal rules.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.HorizontalRuleThickness">
+            <summary>Gets or sets the thickness of horizontal rules.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.HorizontalRuleMargin">
+            <summary>Gets or sets the margin around horizontal rules.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.LinkForeground">
+            <summary>Gets or sets the foreground brush for links.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ParagraphMargin">
+            <summary>Gets or sets the margin around paragraphs.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ParagraphLineHeight">
+            <summary>Gets or sets the line height for paragraphs.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ListBulletSpacing">
+            <summary>Gets or sets the spacing between list bullets and list items.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ListGutterWidth">
+            <summary>Gets or sets the gutter width for list markers.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteBackground">
+            <summary>Gets or sets the background brush for block quotes.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteBorderBrush">
+            <summary>Gets or sets the border brush for block quotes.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteBorderThickness">
+            <summary>Gets or sets the border thickness for block quotes.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteForeground">
+            <summary>Gets or sets the foreground brush for block quotes.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteMargin">
+            <summary>Gets or sets the margin around block quotes.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuotePadding">
+            <summary>Gets or sets the padding for block quotes.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteBarMargin">
+            <summary>Gets or sets the margin around the quote bar.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteCornerRadius">
+            <summary>Gets or sets the corner radius for block quotes.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ImageMaxWidth">
+            <summary>Gets or sets the maximum width of images.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ImageMaxHeight">
+            <summary>Gets or sets the maximum height of images.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ImageStretch">
+            <summary>Gets or sets how images are stretched.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TableHeadingBackground">
+            <summary>Gets or sets the background brush for table headings.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TableBorderBrush">
+            <summary>Gets or sets the border brush for tables.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TableBorderThickness">
+            <summary>Gets or sets the border thickness for tables.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TableCellPadding">
+            <summary>Gets or sets the padding of table cells.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TableMargin">
+            <summary>Gets or sets the margin around tables.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TableCornerRadius">
+            <summary>Gets or sets the corner radius for tables.</summary>
+        </member>
+        <member name="E:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.LinkClicked">
+            <summary>Occurs when a link is clicked.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TextProperty">
+            <summary>Identifies the Text dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.IsTextSelectionEnabledProperty">
+            <summary>Identifies the IsTextSelectionEnabled dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.BaseUrlProperty">
+            <summary>Identifies the BaseUrl dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ImageProviderProperty">
+            <summary>Identifies the ImageProvider dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H1FontSizeProperty">
+            <summary>Identifies the H1FontSize dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H1ForegroundProperty">
+            <summary>Identifies the H1Foreground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H1FontWeightProperty">
+            <summary>Identifies the H1FontWeight dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H1MarginProperty">
+            <summary>Identifies the H1Margin dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H2FontSizeProperty">
+            <summary>Identifies the H2FontSize dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H2ForegroundProperty">
+            <summary>Identifies the H2Foreground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H2FontWeightProperty">
+            <summary>Identifies the H2FontWeight dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H2MarginProperty">
+            <summary>Identifies the H2Margin dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H3FontSizeProperty">
+            <summary>Identifies the H3FontSize dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H3ForegroundProperty">
+            <summary>Identifies the H3Foreground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H3FontWeightProperty">
+            <summary>Identifies the H3FontWeight dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H3MarginProperty">
+            <summary>Identifies the H3Margin dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H4FontSizeProperty">
+            <summary>Identifies the H4FontSize dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H4ForegroundProperty">
+            <summary>Identifies the H4Foreground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H4FontWeightProperty">
+            <summary>Identifies the H4FontWeight dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H4MarginProperty">
+            <summary>Identifies the H4Margin dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H5FontSizeProperty">
+            <summary>Identifies the H5FontSize dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H5ForegroundProperty">
+            <summary>Identifies the H5Foreground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H5FontWeightProperty">
+            <summary>Identifies the H5FontWeight dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H5MarginProperty">
+            <summary>Identifies the H5Margin dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H6FontSizeProperty">
+            <summary>Identifies the H6FontSize dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H6ForegroundProperty">
+            <summary>Identifies the H6Foreground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H6FontWeightProperty">
+            <summary>Identifies the H6FontWeight dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.H6MarginProperty">
+            <summary>Identifies the H6Margin dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodeBackgroundProperty">
+            <summary>Identifies the InlineCodeBackground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodeForegroundProperty">
+            <summary>Identifies the InlineCodeForeground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodeBorderBrushProperty">
+            <summary>Identifies the InlineCodeBorderBrush dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodeBorderThicknessProperty">
+            <summary>Identifies the InlineCodeBorderThickness dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodeCornerRadiusProperty">
+            <summary>Identifies the InlineCodeCornerRadius dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodePaddingProperty">
+            <summary>Identifies the InlineCodePadding dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.InlineCodeFontWeightProperty">
+            <summary>Identifies the InlineCodeFontWeight dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.BoldFontWeightProperty">
+            <summary>Identifies the BoldFontWeight dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockBorderBrushProperty">
+            <summary>Identifies the CodeBlockBorderBrush dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockBorderThicknessProperty">
+            <summary>Identifies the CodeBlockBorderThickness dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockPaddingProperty">
+            <summary>Identifies the CodeBlockPadding dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockMarginProperty">
+            <summary>Identifies the CodeBlockMargin dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockCornerRadiusProperty">
+            <summary>Identifies the CodeBlockCornerRadius dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockFontFamilyProperty">
+            <summary>Identifies the CodeBlockFontFamily dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.CodeBlockForegroundProperty">
+            <summary>Identifies the CodeBlockForeground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.HorizontalRuleBrushProperty">
+            <summary>Identifies the HorizontalRuleBrush dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.HorizontalRuleThicknessProperty">
+            <summary>Identifies the HorizontalRuleThickness dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.HorizontalRuleMarginProperty">
+            <summary>Identifies the HorizontalRuleMargin dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.LinkForegroundProperty">
+            <summary>Identifies the LinkForeground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ParagraphMarginProperty">
+            <summary>Identifies the ParagraphMargin dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ParagraphLineHeightProperty">
+            <summary>Identifies the ParagraphLineHeight dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ListBulletSpacingProperty">
+            <summary>Identifies the ListBulletSpacing dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ListGutterWidthProperty">
+            <summary>Identifies the ListGutterWidth dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteBackgroundProperty">
+            <summary>Identifies the QuoteBackground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteBorderBrushProperty">
+            <summary>Identifies the QuoteBorderBrush dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteBorderThicknessProperty">
+            <summary>Identifies the QuoteBorderThickness dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteForegroundProperty">
+            <summary>Identifies the QuoteForeground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteMarginProperty">
+            <summary>Identifies the QuoteMargin dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuotePaddingProperty">
+            <summary>Identifies the QuotePadding dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteBarMarginProperty">
+            <summary>Identifies the QuoteBarMargin dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.QuoteCornerRadiusProperty">
+            <summary>Identifies the QuoteCornerRadius dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ImageMaxWidthProperty">
+            <summary>Identifies the ImageMaxWidth dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ImageMaxHeightProperty">
+            <summary>Identifies the ImageMaxHeight dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.ImageStretchProperty">
+            <summary>Identifies the ImageStretch dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TableHeadingBackgroundProperty">
+            <summary>Identifies the TableHeadingBackground dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TableBorderBrushProperty">
+            <summary>Identifies the TableBorderBrush dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TableBorderThicknessProperty">
+            <summary>Identifies the TableBorderThickness dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TableCellPaddingProperty">
+            <summary>Identifies the TableCellPadding dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TableMarginProperty">
+            <summary>Identifies the TableMargin dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownTextBlock.TableCornerRadiusProperty">
+            <summary>Identifies the TableCornerRadius dependency property.</summary>
+        </member>
+        <member name="T:XamlToolkit.WinUI.Markdown.MarkdownView">
+            <summary>Renders Markdown with a Direct2D surface and supports text selection.</summary>
+        </member>
+        <member name="M:XamlToolkit.WinUI.Markdown.MarkdownView.#ctor">
+            <summary>Initializes a new instance of the MarkdownView class.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownView.Text">
+            <summary>Gets or sets the Markdown text to display.</summary>
+        </member>
+        <member name="M:XamlToolkit.WinUI.Markdown.MarkdownView.Append(System.String)">
+            <summary>Appends Markdown text to the document.</summary>
+            <param name="text">The Markdown text to append.</param>
+        </member>
+        <member name="M:XamlToolkit.WinUI.Markdown.MarkdownView.Reset">
+            <summary>Clears the document.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownView.AutoScrollToEnd">
+            <summary>Gets or sets a value indicating whether the view scrolls to the end when text is appended.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownView.BaseUrl">
+            <summary>Gets or sets the base URL used to resolve relative links and images.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownView.ImageProvider">
+            <summary>Gets or sets the provider used to resolve images.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownView.IsTextSelectionEnabled">
+            <summary>Gets or sets a value indicating whether the user can select text.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownView.CanCopy">
+            <summary>Gets a value indicating whether the current selection can be copied.</summary>
+        </member>
+        <member name="M:XamlToolkit.WinUI.Markdown.MarkdownView.SelectAll">
+            <summary>Selects all text in the document.</summary>
+        </member>
+        <member name="M:XamlToolkit.WinUI.Markdown.MarkdownView.ClearSelection">
+            <summary>Clears the current text selection.</summary>
+        </member>
+        <member name="M:XamlToolkit.WinUI.Markdown.MarkdownView.Copy">
+            <summary>Copies the current selection to the clipboard.</summary>
+        </member>
+        <member name="M:XamlToolkit.WinUI.Markdown.MarkdownView.ScrollToEnd">
+            <summary>Scrolls to the end of the document.</summary>
+        </member>
+        <member name="E:XamlToolkit.WinUI.Markdown.MarkdownView.LinkClicked">
+            <summary>Occurs when a link is clicked.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownView.TextProperty">
+            <summary>Identifies the Text dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownView.AutoScrollToEndProperty">
+            <summary>Identifies the AutoScrollToEnd dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownView.BaseUrlProperty">
+            <summary>Identifies the BaseUrl dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownView.ImageProviderProperty">
+            <summary>Identifies the ImageProvider dependency property.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.MarkdownView.IsTextSelectionEnabledProperty">
+            <summary>Identifies the IsTextSelectionEnabled dependency property.</summary>
+        </member>
+        <member name="T:XamlToolkit.WinUI.Markdown.LinkClickedEventArgs">
+            <summary>Provides data for the LinkClicked event.</summary>
+        </member>
+        <member name="M:XamlToolkit.WinUI.Markdown.LinkClickedEventArgs.#ctor">
+            <summary>Initializes a new instance of the LinkClickedEventArgs class.</summary>
+        </member>
+        <member name="M:XamlToolkit.WinUI.Markdown.LinkClickedEventArgs.#ctor(System.Uri)">
+            <summary>Initializes a new instance of the LinkClickedEventArgs class for a URI.</summary>
+            <param name="uri">The URI of the clicked link.</param>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.LinkClickedEventArgs.Uri">
+            <summary>Gets the URI of the clicked link.</summary>
+        </member>
+        <member name="P:XamlToolkit.WinUI.Markdown.LinkClickedEventArgs.Handled">
+            <summary>Gets or sets a value indicating whether the link click has been handled.</summary>
+        </member>
+        <member name="T:XamlToolkit.WinUI.Markdown.XamlMetaDataProvider">
+            <summary>Provides XAML metadata for the component's types.</summary>
+        </member>
+        <member name="M:XamlToolkit.WinUI.Markdown.XamlMetaDataProvider.#ctor">
+            <summary>Initializes a new instance of the XamlMetaDataProvider class.</summary>
+        </member>
+        <member name="T:XamlToolkit.WinUI.Markdown.IImageProvider">
+            <summary>Resolves images referenced by Markdown.</summary>
+        </member>
+        <member name="M:XamlToolkit.WinUI.Markdown.IImageProvider.GetImageAsync(System.Uri)">
+            <summary>Resolves an image URI to a stream.</summary>
+            <param name="uri">The URI of the image to resolve.</param>
+        </member>
+    </members>
+</doc>
