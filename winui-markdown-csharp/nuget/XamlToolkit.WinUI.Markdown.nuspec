@@ -11,7 +11,7 @@
 		<projectUrl>https://github.com/lgztx96/CommunityToolkit.WinUI</projectUrl>
 		<repository type="git" url="https://github.com/lgztx96/CommunityToolkit.WinUI.git"/>
 		<description>WinUI Markdown controls with XAML and Direct2D renderers, implemented in Rust.</description>
-		<releaseNotes>Adds InfoBar-style alert surfaces, WinUI-style task checkboxes, translucent inline highlights, content-sized auto-height layout, a read-only UI Automation TextPattern for MarkdownView, and preview font-size/theme polish.</releaseNotes>
+		<releaseNotes>Initial release with MarkdownTextBlock and streaming MarkdownView.</releaseNotes>
 		<tags>Windows Community Toolkit WCT WinUI WinRT WindowsAppSDK WASDK WinAppSDK Xaml Markdown Rust Native</tags>
 		<readme>Readme.md</readme>
 		<dependencies>
