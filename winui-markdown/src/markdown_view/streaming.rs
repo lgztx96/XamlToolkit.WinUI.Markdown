@@ -4,7 +4,7 @@
 //! stable-prefix tracker is deliberately conservative: it only freezes top-level blocks
 //! whose meaning cannot depend on later block syntax or document-wide definitions.
 
-use remend::{LinkMode, RemendOptions, remend_with_options};
+use remend_utf16::{LinkMode, RemendOptions, remend_with_options};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -20,12 +20,18 @@ const MAX_FULL_REMEND_SOURCE: usize = 1024 * 1024;
 /// a section boundary is complete.
 const MAX_PREFIX_COMPLETE: usize = 64 * 1024;
 
-pub fn complete(text: &str) -> String {
-    let options = RemendOptions {
+fn remend_options() -> RemendOptions {
+    RemendOptions {
         link_mode: LinkMode::TextOnly,
         ..RemendOptions::default()
-    };
-    remend_with_options(text, &options)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn complete(text: &str) -> String {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    String::from_utf16(&remend_with_options(&units, &remend_options()))
+        .expect("valid input produces valid output")
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -83,17 +89,14 @@ pub(crate) struct StreamState {
     completed: Option<(u64, SourceText)>,
 }
 
-/// remend operates on UTF-8. Only the unstable suffix crosses that adapter; the frozen
-/// prefix stays in UTF-16 and is copied back without conversion.
+/// remend operates directly on UTF-16 code units. The frozen prefix never crosses
+/// this adapter, and no lossy UTF-8 round trip happens here.
 fn complete_wide(text: &[u16]) -> Vec<u16> {
-    complete(&String::from_utf16_lossy(text))
-        .encode_utf16()
-        .collect()
+    remend_with_options(text, &remend_options())
 }
 
 fn fragment_is_complete(fragment: &[u16]) -> bool {
-    let text = String::from_utf16_lossy(fragment);
-    complete(&text) == text
+    complete_wide(fragment) == fragment
 }
 
 impl StreamState {
@@ -564,6 +567,28 @@ second more";
 
         let completed = complete("An `unfinished code span");
         assert!(completed.ends_with('`'), "{completed}");
+    }
+
+    #[test]
+    fn linked_image_streaming_keeps_the_badge_alt_text() {
+        let completed = complete("[![WinUI 3](https://img.shields.io/badge/");
+        assert_eq!(
+            completed, "![WinUI 3](streamdown:incomplete-image)",
+            "an incomplete linked image must not leak the outer '['"
+        );
+
+        let source = "[![WinUI 3](https://img.shields.io/badge/WinUI-3-0.svg";
+        for end in 0..=source.len() {
+            if !source.is_char_boundary(end) {
+                continue;
+            }
+            let completed = complete(&source[..end]);
+            assert!(
+                !completed.starts_with('['),
+                "prefix {:?} leaked the outer bracket: {completed:?}",
+                &source[..end]
+            );
+        }
     }
 
     #[test]

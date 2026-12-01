@@ -61,3 +61,6 @@
 #*.PDF   diff=astextplain
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
+
+# remend parity corpus: base64 fields must keep exact LF line endings
+winui-markdown/remend-utf16/tests/fixtures/*.tsv -text

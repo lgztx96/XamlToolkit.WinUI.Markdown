@@ -184,6 +184,10 @@ jobs:
         shell: pwsh
         run: cargo test --manifest-path winui-markdown/Cargo.toml --lib --features mermaid
 
+      - name: Run remend UTF-16 tests
+        shell: pwsh
+        run: cargo test --manifest-path winui-markdown/remend-utf16/Cargo.toml
+
   package:
     name: Managed projection and NuGet
     needs: [native, test]

@@ -1,0 +1,14 @@
+[package]
+name = "remend-utf16"
+version = "1.5.1"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+description = "UTF-16 port of remend 1.5.1: heals incomplete Markdown while it streams"
+license = "Apache-2.0"
+
+[dependencies]
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
+
+[dev-dependencies]
+base64 = "0.22"

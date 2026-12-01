@@ -1,0 +1,10 @@
+remend-utf16
+Copyright 2026 the XamlToolkit.WinUI.Markdown contributors
+
+This crate is a Rust port of remend 1.5.1 from Streamdown:
+
+  https://github.com/vercel/streamdown/tree/main/packages/remend
+  Copyright 2023 Vercel, Inc.
+
+remend is licensed under the Apache License, Version 2.0. The original
+TypeScript sources and the Rust port are distributed under the same license.

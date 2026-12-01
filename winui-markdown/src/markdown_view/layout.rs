@@ -2921,6 +2921,12 @@ impl LayoutEngine<'_> {
                     height,
                     ..
                 } => {
+                    if remend_utf16::is_incomplete_image_placeholder(url) {
+                        if !alt.is_empty() {
+                            out.push(alt, style);
+                        }
+                        continue;
+                    }
                     let target = AssetStore::image_target(url, *width, *height);
                     let id = AssetStore::image_id(url, self.base_url, target);
                     self.slot_assets.insert(id);
@@ -4228,6 +4234,57 @@ text
                 "alt text appeared while the image was still pending (loading={loading})"
             );
         }
+    }
+
+    #[test]
+    fn incomplete_image_placeholder_shows_only_alt_text() {
+        let document = parse("before ![alt](streamdown:incomplete-image) after\n");
+        let assets = AssetStore::default();
+        let layout = layout_document(
+            &document,
+            420.0,
+            &palette(),
+            &assets,
+            "",
+            &mut TextSystem::default(),
+        );
+        assert!(
+            layout
+                .ops
+                .iter()
+                .any(|op| matches!(op, DrawOp::Text { .. } if op_text(op).contains("alt"))),
+            "the streaming placeholder should render its alt text"
+        );
+        assert!(
+            !layout
+                .ops
+                .iter()
+                .any(|op| matches!(op, DrawOp::Asset { .. })),
+            "the streaming placeholder must not request an image asset"
+        );
+        assert!(
+            !layout
+                .ops
+                .iter()
+                .any(|op| matches!(op, DrawOp::Text { .. } if op_text(op).contains("streamdown:")))
+        );
+
+        let document = parse("![](streamdown:incomplete-image)\n");
+        let layout = layout_document(
+            &document,
+            420.0,
+            &palette(),
+            &assets,
+            "",
+            &mut TextSystem::default(),
+        );
+        assert!(
+            !layout
+                .ops
+                .iter()
+                .any(|op| matches!(op, DrawOp::Text { .. } if op_text(op).contains("streamdown:"))),
+            "an empty alt must not fall back to the placeholder URL"
+        );
     }
 
     #[test]

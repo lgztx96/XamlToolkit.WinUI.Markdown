@@ -21,6 +21,7 @@
 
 	<files>
 		<file src="README.md" target="Readme.md" />
+		<file src="THIRD-PARTY-NOTICES.txt" target="THIRD-PARTY-NOTICES.txt" />
 
 		<file target="build\native\XamlToolkit.WinUI.Markdown.targets"                                    src="XamlToolkit.WinUI.Markdown.Native.targets" />
 		<file target="build\net10.0-windows10.0.26100.0\XamlToolkit.WinUI.Markdown.targets"                src="XamlToolkit.WinUI.Markdown.Managed.targets" />

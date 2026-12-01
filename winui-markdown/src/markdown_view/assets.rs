@@ -698,6 +698,12 @@ fn collect_inlines(
             Inline::Image {
                 url, width, height, ..
             } => {
+                // remend's incomplete-image marker is a streaming sentinel, not a
+                // fetchable URL. The layout renders its alt text until the real source
+                // arrives.
+                if remend_utf16::is_incomplete_image_placeholder(url) {
+                    continue;
+                }
                 let hint = AssetStore::image_size_hint(url);
                 let target = AssetStore::image_target(url, *width, *height);
                 let id = AssetStore::image_id(url, ctx.base_url, target);
@@ -2689,6 +2695,20 @@ mod tests {
         assert!(store.entries.contains_key(&a));
         assert!(store.entries.contains_key(&c));
         assert!(!store.entries.contains_key(&b));
+    }
+
+    #[test]
+    fn incomplete_image_placeholder_is_never_requested() {
+        let state = ViewState::new();
+        let document = crate::markdown_view::document::parse("![alt](streamdown:incomplete-image)");
+        let palette = Rc::new(Palette::light());
+        let id = AssetStore::image_id("streamdown:incomplete-image", "", (0.0, 0.0));
+
+        let referenced = prepare(&state, &document, &palette, None, true);
+        assert!(!referenced.contains(&id));
+        let store = state.assets.borrow();
+        assert!(store.get(id).is_none());
+        assert!(store.image_loads.get(&id).is_none());
     }
 
     #[test]
