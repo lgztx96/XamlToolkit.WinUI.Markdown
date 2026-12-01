@@ -406,6 +406,30 @@ mod tests {
             tokens.len() > 1,
             "one token means the grammar did not split the source"
         );
+
+        let source = "runtimeclass C { public String Name { get; set; } }";
+        let tokens = assert_covers("midl3", source, true);
+        let color_at = |needle: &str| {
+            let position = source.find(needle).unwrap();
+            tokens
+                .iter()
+                .find(|token| {
+                    let start = token.start as usize;
+                    start <= position && position < start + token.length as usize
+                })
+                .unwrap_or_else(|| panic!("no token covers {needle}"))
+                .color
+        };
+        assert_eq!(
+            color_at("get"),
+            color_at("public"),
+            "get should use the keyword colour"
+        );
+        assert_eq!(
+            color_at("set"),
+            color_at("public"),
+            "set should use the keyword colour"
+        );
     }
 
     /// The dedicated XAML grammar is registered from memory; it understands XAML-specific
