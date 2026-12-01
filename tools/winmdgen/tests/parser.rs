@@ -292,6 +292,44 @@ fn type_names_exclude_void_and_event() {
 }
 
 #[test]
+fn parses_protected_fields_and_properties() {
+    let source = r#"
+        namespace N
+        {
+            unsealed runtimeclass C
+            {
+                C();
+                protected Single Width;
+                protected Int32 Count { get; }
+            }
+        }
+    "#;
+    let idl = idl::parse(source).expect("protected members must parse");
+    let class = &idl.namespaces[0].classes[0];
+    assert!(matches!(
+        &class.members[0],
+        Member::Property {
+            name,
+            get: true,
+            set: true,
+            protected: true,
+            ..
+        } if name == "Width"
+    ));
+    assert!(matches!(
+        &class.members[1],
+        Member::Property {
+            name,
+            get: true,
+            set: false,
+            protected: true,
+            ..
+        } if name == "Count"
+    ));
+    assert!(idl::parse("namespace N { struct S { protected Int32 X; } }").is_err());
+}
+
+#[test]
 fn tolerates_extra_semicolons_consistently() {
     let source = r#"
         namespace N
@@ -391,7 +429,7 @@ fn parses_named_attribute_arguments() {
     assert_eq!(template_part.named[0].0, "Name");
     assert_eq!(
         template_part.named[0].1,
-        AttrArg::Str("MarkdownContainer".to_string())
+        AttrArg::Str("PART_MarkdownContainer".to_string())
     );
     assert_eq!(template_part.named[1].0, "Type");
     let AttrArg::Path(ty) = &template_part.named[1].1 else {
@@ -415,7 +453,10 @@ fn parses_named_attribute_arguments() {
             other => panic!("TemplatePart.Name must be a string, got {other:?}"),
         })
         .collect();
-    assert_eq!(part_names, ["ScrollViewer", "ContentSizer", "SurfaceHost"]);
+    assert_eq!(
+        part_names,
+        ["PART_ScrollViewer", "PART_ContentSizer", "PART_SurfaceHost"]
+    );
 
     let event = class
         .members

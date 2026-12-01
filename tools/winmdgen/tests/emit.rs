@@ -162,6 +162,71 @@ fn emits_classes_interfaces_enums_structs_and_delegates() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn emits_field_style_and_protected_properties() {
+    let source = r#"
+        namespace Test
+        {
+            unsealed runtimeclass Widget
+            {
+                Widget();
+                Boolean Visible;
+                protected Single Width;
+                protected Int32 Count { get; }
+            }
+        }
+    "#;
+    let (dir, winmd) = generate(source).unwrap_or_else(|error| panic!("{error}"));
+    let index = Index::new(vec![File::read(&winmd).unwrap()]);
+    let widget = index.get("Test", "Widget").next().expect("Widget");
+    let methods: Vec<String> = widget
+        .methods()
+        .map(|method| method.name().to_string())
+        .collect();
+    for name in [
+        "get_Visible",
+        "put_Visible",
+        "get_Width",
+        "put_Width",
+        "get_Count",
+    ] {
+        assert!(
+            methods.iter().any(|method| method == name),
+            "missing {name}"
+        );
+    }
+    assert!(
+        !methods.iter().any(|method| method == "put_Count"),
+        "read-only property must not get a setter"
+    );
+
+    let width = widget
+        .methods()
+        .find(|method| method.name() == "get_Width")
+        .expect("get_Width");
+    assert_eq!(
+        width.flags().0 & 0x7,
+        0x4,
+        "protected accessor must have Family visibility"
+    );
+    assert_ne!(
+        width.flags().0 & 0x800,
+        0,
+        "property accessor must have SpecialName"
+    );
+    let visible = widget
+        .methods()
+        .find(|method| method.name() == "get_Visible")
+        .expect("get_Visible");
+    assert_eq!(
+        visible.flags().0 & 0x7,
+        0x6,
+        "unprotected accessor must be public"
+    );
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn interface_impl_names(def: &windows_metadata::reader::TypeDef<'_>) -> Vec<String> {
     def.interface_impls()
         .map(|implementation| match implementation.interface(&[]) {

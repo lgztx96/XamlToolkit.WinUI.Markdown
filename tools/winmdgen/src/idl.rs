@@ -89,6 +89,7 @@ pub enum Member {
         get: bool,
         set: bool,
         is_static: bool,
+        protected: bool,
         overridable: bool,
     },
     Event {
@@ -105,12 +106,6 @@ pub enum Member {
         is_static: bool,
         protected: bool,
         overridable: bool,
-    },
-    Field {
-        attrs: Vec<Attribute>,
-        name: String,
-        ty: TypeSpec,
-        is_static: bool,
     },
     /// A `{ ... }` member block; its members belong to the enclosing class.
     Scope {
@@ -390,7 +385,9 @@ fn lower_class_member(
             Rule::method_decl => members.push(lower_method(inner, std::mem::take(&mut attrs))?),
             Rule::property_decl => members.push(lower_property(inner, std::mem::take(&mut attrs))?),
             Rule::event_decl => members.push(lower_event(inner, std::mem::take(&mut attrs))?),
-            Rule::field_decl => members.extend(lower_field(inner, std::mem::take(&mut attrs))?),
+            Rule::class_field_decl => {
+                members.extend(lower_class_field(inner, std::mem::take(&mut attrs))?)
+            }
             Rule::scope_block => {
                 let mut scoped = Vec::new();
                 for scoped_member in inner.into_inner() {
@@ -463,6 +460,7 @@ fn lower_method(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, Strin
 fn lower_property(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, String> {
     let mut overridable = false;
     let mut is_static = false;
+    let mut protected = false;
     let mut ty = None;
     let mut name = String::new();
     let mut get = false;
@@ -470,6 +468,7 @@ fn lower_property(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, Str
     for inner in pair.into_inner() {
         match inner.as_rule() {
             Rule::overridable_kw => overridable = true,
+            Rule::protected_kw => protected = true,
             Rule::static_kw => is_static = true,
             Rule::r#type => ty = Some(lower_type(inner)?),
             Rule::identifier => name = inner.as_str().to_string(),
@@ -491,6 +490,7 @@ fn lower_property(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, Str
         get,
         set,
         is_static,
+        protected,
         overridable,
     })
 }
@@ -515,12 +515,15 @@ fn lower_event(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, String
     })
 }
 
-fn lower_field(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Vec<Member>, String> {
+/// Field-style member: a read-write property, with `protected` accessors when marked.
+fn lower_class_field(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Vec<Member>, String> {
     let mut is_static = false;
+    let mut protected = false;
     let mut ty = None;
     let mut names = Vec::new();
     for inner in pair.into_inner() {
         match inner.as_rule() {
+            Rule::protected_kw => protected = true,
             Rule::static_kw => is_static = true,
             Rule::r#type => ty = Some(lower_type(inner)?),
             Rule::identifier => names.push(inner.as_str().to_string()),
@@ -530,11 +533,15 @@ fn lower_field(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Vec<Member>, S
     let ty = ty.ok_or_else(|| "field has no type".to_string())?;
     Ok(names
         .into_iter()
-        .map(|name| Member::Field {
+        .map(|name| Member::Property {
             attrs: attrs.clone(),
             name,
             ty: ty.clone(),
+            get: true,
+            set: true,
             is_static,
+            protected,
+            overridable: false,
         })
         .collect())
 }
@@ -566,7 +573,7 @@ fn lower_interface(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Interface,
                             member_inner,
                             std::mem::take(&mut member_attrs),
                         )?),
-                        Rule::field_decl => members.extend(lower_field(
+                        Rule::class_field_decl => members.extend(lower_class_field(
                             member_inner,
                             std::mem::take(&mut member_attrs),
                         )?),

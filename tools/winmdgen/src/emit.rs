@@ -27,6 +27,17 @@ pub fn generate(idl_path: &Path, output_path: &Path, references: &[PathBuf]) -> 
     let source = std::fs::read_to_string(idl_path)
         .map_err(|error| format!("cannot read `{}`: {error}", idl_path.display()))?;
     let idl = idl::parse(&source).map_err(|error| format!("{}: {error}", idl_path.display()))?;
+    generate_from_idl(&idl, idl_path, output_path, references)
+}
+
+/// Emits `idl` to `output_path`; the parsed model is supplied by the caller so the same
+/// parse can also feed the documentation writer.
+pub fn generate_from_idl(
+    idl: &idl::Idl,
+    idl_path: &Path,
+    output_path: &Path,
+    references: &[PathBuf],
+) -> Result<(), String> {
     if idl.namespaces.len() != 1 {
         return Err(format!(
             "{}: the IDL must declare exactly one namespace (found {})",
@@ -1421,17 +1432,23 @@ impl Emitter<'_> {
                 get,
                 set,
                 is_static: false,
+                protected,
                 ..
             } = member
             {
                 let member_ty = self.resolve(member_ty)?;
+                let flags = if *protected {
+                    instance_protected_property_flags()
+                } else {
+                    class_member_flags()
+                };
                 let property = self.property(
                     name,
                     &member_ty,
                     *get,
                     *set,
                     is_noexcept(attrs),
-                    class_member_flags(),
+                    flags,
                     metadata::MethodCallAttributes::HASTHIS,
                 )?;
                 first_property.get_or_insert(property);
@@ -1445,9 +1462,16 @@ impl Emitter<'_> {
                 get,
                 set,
                 is_static: true,
+                protected,
                 ..
             } = member
             {
+                if *protected {
+                    return Err(format!(
+                        "static property `{name}` on runtimeclass `{}` cannot be protected",
+                        class.name
+                    ));
+                }
                 let member_ty = self.resolve(member_ty)?;
                 let property = self.property(
                     name,
@@ -1497,6 +1521,7 @@ impl Emitter<'_> {
                     name,
                     ty: handler_ty,
                     is_static,
+                    ..
                 } => {
                     let handler_ty = self.resolve(handler_ty)?;
                     let flags = if *is_static {
@@ -1511,12 +1536,6 @@ impl Emitter<'_> {
                     };
                     let event = self.event(name, &handler_ty, flags, signature_flags)?;
                     first_event.get_or_insert(event);
-                }
-                Member::Field { name, .. } => {
-                    return Err(format!(
-                        "runtimeclass `{}` declares field `{name}`; WinRT runtimeclasses expose properties, not fields",
-                        class.name
-                    ));
                 }
                 _ => {}
             }
@@ -1583,6 +1602,7 @@ impl Emitter<'_> {
                     get,
                     set,
                     is_static,
+                    protected,
                     ..
                 } => {
                     if *is_static && !statics {
@@ -1590,14 +1610,22 @@ impl Emitter<'_> {
                             "interface member `{name}` is static; add it to a runtimeclass statics interface instead"
                         ));
                     }
+                    if *protected && *is_static {
+                        return Err(format!("static property `{name}` cannot be protected"));
+                    }
                     let member_ty = self.resolve(member_ty)?;
+                    let flags = if *protected {
+                        interface_protected_property_flags()
+                    } else {
+                        interface_member_flags()
+                    };
                     let property = self.property(
                         name,
                         &member_ty,
                         *get,
                         *set,
                         is_noexcept(attrs),
-                        interface_member_flags(),
+                        flags,
                         metadata::MethodCallAttributes::HASTHIS,
                     )?;
                     first_property.get_or_insert(property);
@@ -1649,6 +1677,7 @@ impl Emitter<'_> {
                     name,
                     ty: handler_ty,
                     is_static,
+                    ..
                 } => {
                     if *is_static && !statics {
                         return Err(format!(
@@ -1674,11 +1703,6 @@ impl Emitter<'_> {
                         vec![self.event_token()],
                         vec![false],
                         metadata::Type::Void,
-                    ));
-                }
-                Member::Field { name, .. } => {
-                    return Err(format!(
-                        "interface member `{name}` is a field; WinRT interfaces only support methods, properties and events"
                     ));
                 }
                 Member::Scope { .. } => unreachable!("scopes are flattened before emission"),
@@ -1962,7 +1986,7 @@ fn collect_members<'a>(
     out: &mut CollectedMembers<'a>,
 ) -> Result<(), String> {
     for member in members {
-        let Member::Scope { attrs, members } = member else {
+        let Member::Scope { attrs, members, .. } = member else {
             out.all.push(member);
             if is_static(member) {
                 out.statics.push(member);
@@ -2021,8 +2045,7 @@ fn is_static(member: &Member) -> bool {
     match member {
         Member::Property { is_static, .. }
         | Member::Event { is_static, .. }
-        | Member::Method { is_static, .. }
-        | Member::Field { is_static, .. } => *is_static,
+        | Member::Method { is_static, .. } => *is_static,
         Member::Scope { .. } => false,
     }
 }
@@ -2044,6 +2067,15 @@ fn interface_method_flags() -> metadata::MethodAttributes {
 
 fn interface_member_flags() -> metadata::MethodAttributes {
     metadata::MethodAttributes::Public
+        | metadata::MethodAttributes::Virtual
+        | metadata::MethodAttributes::HideBySig
+        | metadata::MethodAttributes::NewSlot
+        | metadata::MethodAttributes::Abstract
+        | metadata::MethodAttributes::SpecialName
+}
+
+fn interface_protected_property_flags() -> metadata::MethodAttributes {
+    metadata::MethodAttributes(0x4)
         | metadata::MethodAttributes::Virtual
         | metadata::MethodAttributes::HideBySig
         | metadata::MethodAttributes::NewSlot
@@ -2076,6 +2108,16 @@ fn instance_method_flags() -> metadata::MethodAttributes {
         | metadata::MethodAttributes::Virtual
         | metadata::MethodAttributes::HideBySig
         | metadata::MethodAttributes::NewSlot
+}
+
+fn instance_protected_property_flags() -> metadata::MethodAttributes {
+    // Family accessor methods additionally carry SpecialName so projections see a property.
+    metadata::MethodAttributes(0x4)
+        | metadata::MethodAttributes(0x20)
+        | metadata::MethodAttributes::Virtual
+        | metadata::MethodAttributes::HideBySig
+        | metadata::MethodAttributes::NewSlot
+        | metadata::MethodAttributes::SpecialName
 }
 
 fn instance_protected_method_flags() -> metadata::MethodAttributes {

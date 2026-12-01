@@ -65,13 +65,13 @@ class_decl = { static_kw? ~ unsealed_kw? ~ runtimeclass_kw ~ identifier ~ (":" ~
 extends_list = { extends_item ~ ("," ~ extends_item)* }
 extends_item = { attributes? ~ type }
 
-class_member = { attributes? ~ (ctor_decl | method_decl | property_decl | event_decl | scope_block | field_decl) ~ ";"* }
+class_member = { attributes? ~ (ctor_decl | method_decl | property_decl | event_decl | scope_block | class_field_decl) ~ ";"* }
 
 ctor_decl = { protected_kw? ~ identifier ~ "(" ~ params? ~ ")" ~ ";" }
 
 method_decl = { overridable_kw? ~ protected_kw? ~ static_kw? ~ return_type ~ identifier ~ "(" ~ params? ~ ")" ~ ";" }
 
-property_decl = { overridable_kw? ~ static_kw? ~ type ~ identifier ~ "{" ~ accessor+ ~ "}" }
+property_decl = { overridable_kw? ~ protected_kw? ~ static_kw? ~ type ~ identifier ~ "{" ~ accessor+ ~ "}" }
 
 accessor = { (get_kw | set_kw) ~ ";" }
 
@@ -79,11 +79,12 @@ event_decl = { static_kw? ~ event_kw ~ type ~ identifier ~ ";" }
 
 scope_block = { "{" ~ class_member* ~ "}" }
 
-field_decl = { static_kw? ~ type ~ identifier ~ ("," ~ identifier)* ~ ";" }
+// Field-style class/interface member: a read-write property in metadata; `protected` allowed.
+class_field_decl = { protected_kw? ~ static_kw? ~ type ~ identifier ~ ("," ~ identifier)* ~ ";" }
 
 interface_decl = { interface_kw ~ identifier ~ (":" ~ extends_list)? ~ (requires_kw ~ type_list)? ~ ("{" ~ interface_member* ~ "}" | ";") }
 
-interface_member = { attributes? ~ (method_decl | property_decl | event_decl | field_decl) ~ ";"* }
+interface_member = { attributes? ~ (method_decl | property_decl | event_decl | class_field_decl) ~ ";"* }
 
 delegate_decl = { delegate_kw ~ return_type ~ identifier ~ "(" ~ params? ~ ")" ~ ";" }
 
@@ -100,6 +101,8 @@ enum_member = { identifier ~ ("=" ~ number)? }
 struct_decl = { struct_kw ~ identifier ~ ("{" ~ struct_field* ~ "}" | ";") }
 
 struct_field = { attributes? ~ field_decl ~ ";"* }
+
+field_decl = { static_kw? ~ type ~ identifier ~ ("," ~ identifier)* ~ ";" }
 
 apicontract_decl = { apicontract_kw ~ identifier ~ ("{" ~ "}" | ";") }
 
