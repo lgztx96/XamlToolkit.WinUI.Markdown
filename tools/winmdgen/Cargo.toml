@@ -2,7 +2,7 @@
 name = "winmdgen"
 version = "0.1.0"
 edition = "2021"
-description = "Compiles the markdown component's IDL into a WinRT .winmd (runtimeclass member rows included)."
+description = "Compiles WinRT component IDL into .winmd, optionally with documentation XML."
 
 [lib]
 name = "winmdgen"

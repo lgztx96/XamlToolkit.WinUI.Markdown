@@ -5,6 +5,9 @@
 //! interfaces, delegates, enums, structs, typedefs, API contracts, attributes (including
 //! named arguments and `System.Type` values), preprocessor lines, imports and comments.
 //!
+//! Documentation comments are recovered from the source text and attached to declarations;
+//! see [`DocComments`].
+//!
 //! The parser is syntax-only: semantic checks and the metadata writer live in `emit.rs`.
 
 use pest::iterators::Pair;
@@ -58,6 +61,8 @@ impl Namespace {
 #[derive(Debug, Clone)]
 pub struct Class {
     pub name: String,
+    /// Documentation comment attached to the declaration, if any.
+    pub doc: Option<String>,
     /// The declared base class or default interfaces, in source order.
     pub extends: Vec<Extends>,
     pub unsealed: bool,
@@ -75,6 +80,7 @@ pub struct Extends {
 
 #[derive(Debug, Clone)]
 pub struct Ctor {
+    pub doc: Option<String>,
     pub attrs: Vec<Attribute>,
     pub params: Vec<Param>,
     pub protected: bool,
@@ -83,6 +89,7 @@ pub struct Ctor {
 #[derive(Debug, Clone)]
 pub enum Member {
     Property {
+        doc: Option<String>,
         attrs: Vec<Attribute>,
         name: String,
         ty: TypeSpec,
@@ -93,12 +100,14 @@ pub enum Member {
         overridable: bool,
     },
     Event {
+        doc: Option<String>,
         attrs: Vec<Attribute>,
         name: String,
         ty: TypeSpec,
         is_static: bool,
     },
     Method {
+        doc: Option<String>,
         attrs: Vec<Attribute>,
         name: String,
         ret: TypeSpec,
@@ -109,6 +118,7 @@ pub enum Member {
     },
     /// A `{ ... }` member block; its members belong to the enclosing class.
     Scope {
+        doc: Option<String>,
         attrs: Vec<Attribute>,
         members: Vec<Member>,
     },
@@ -126,6 +136,7 @@ pub struct Param {
 #[derive(Debug, Clone)]
 pub struct Delegate {
     pub name: String,
+    pub doc: Option<String>,
     pub ret: TypeSpec,
     pub params: Vec<Param>,
     pub attrs: Vec<Attribute>,
@@ -134,6 +145,7 @@ pub struct Delegate {
 #[derive(Debug, Clone)]
 pub struct Interface {
     pub name: String,
+    pub doc: Option<String>,
     pub attrs: Vec<Attribute>,
     pub extends: Vec<Extends>,
     pub requires: Vec<Extends>,
@@ -143,6 +155,7 @@ pub struct Interface {
 #[derive(Debug, Clone)]
 pub struct Enum {
     pub name: String,
+    pub doc: Option<String>,
     pub attrs: Vec<Attribute>,
     pub values: Vec<EnumValue>,
 }
@@ -150,6 +163,7 @@ pub struct Enum {
 #[derive(Debug, Clone)]
 pub struct EnumValue {
     pub name: String,
+    pub doc: Option<String>,
     pub value: Option<i64>,
     pub attrs: Vec<Attribute>,
     pub nested: Vec<EnumValue>,
@@ -158,6 +172,7 @@ pub struct EnumValue {
 #[derive(Debug, Clone)]
 pub struct Struct {
     pub name: String,
+    pub doc: Option<String>,
     pub attrs: Vec<Attribute>,
     pub fields: Vec<Field>,
 }
@@ -165,6 +180,7 @@ pub struct Struct {
 #[derive(Debug, Clone)]
 pub struct Field {
     pub name: String,
+    pub doc: Option<String>,
     pub ty: TypeSpec,
     pub attrs: Vec<Attribute>,
     pub is_static: bool,
@@ -173,6 +189,7 @@ pub struct Field {
 #[derive(Debug, Clone)]
 pub struct Typedef {
     pub name: String,
+    pub doc: Option<String>,
     pub ty: TypeSpec,
     pub attrs: Vec<Attribute>,
 }
@@ -180,6 +197,7 @@ pub struct Typedef {
 #[derive(Debug, Clone)]
 pub struct ApiContract {
     pub name: String,
+    pub doc: Option<String>,
     pub attrs: Vec<Attribute>,
 }
 
@@ -215,6 +233,7 @@ pub fn parse(src: &str) -> Result<Idl, String> {
     let file = pairs
         .next()
         .ok_or_else(|| "the parser produced no file".to_string())?;
+    let docs = DocComments::new(src);
     let mut imports = Vec::new();
     let mut namespaces = Vec::new();
     let mut attrs = Vec::new();
@@ -224,7 +243,7 @@ pub fn parse(src: &str) -> Result<Idl, String> {
             Rule::import_decl => imports.push(lower_import(pair)?),
             Rule::attributes => attrs = lower_attributes(pair)?,
             Rule::namespace => {
-                namespaces.push(lower_namespace(pair, std::mem::take(&mut attrs))?);
+                namespaces.push(lower_namespace(pair, std::mem::take(&mut attrs), &docs)?);
             }
             Rule::EOI => {}
             other => return Err(format!("unexpected top-level rule {other:?}")),
@@ -246,7 +265,11 @@ fn lower_import(pair: Pair<Rule>) -> Result<String, String> {
         .ok_or_else(|| "import declaration has no file name".to_string())
 }
 
-fn lower_namespace(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Namespace, String> {
+fn lower_namespace(
+    pair: Pair<Rule>,
+    attrs: Vec<Attribute>,
+    docs: &DocComments,
+) -> Result<Namespace, String> {
     let mut inner = pair.into_inner();
     let _keyword = expect_rule(&mut inner, Rule::namespace_kw, "namespace")?;
     let name = expect_rule(&mut inner, Rule::type_path, "namespace name")?
@@ -255,55 +278,79 @@ fn lower_namespace(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Namespace,
     let mut namespace = Namespace::new(name, attrs);
 
     for member in inner {
-        lower_member(&mut namespace, member)?;
+        lower_member(&mut namespace, member, docs)?;
     }
     Ok(namespace)
 }
 
-fn lower_member(namespace: &mut Namespace, pair: Pair<Rule>) -> Result<(), String> {
+fn lower_member(
+    namespace: &mut Namespace,
+    pair: Pair<Rule>,
+    docs: &DocComments,
+) -> Result<(), String> {
     debug_assert_eq!(pair.as_rule(), Rule::member);
+    let doc = docs.before(first_token_start(&pair));
     let mut attrs = Vec::new();
     for inner in pair.into_inner() {
         match inner.as_rule() {
             Rule::import_decl => namespace.imports.push(lower_import(inner)?),
             Rule::attributes => attrs = lower_attributes(inner)?,
             Rule::namespace => {
-                namespace
-                    .namespaces
-                    .push(lower_namespace(inner, std::mem::take(&mut attrs))?);
+                namespace.namespaces.push(lower_namespace(
+                    inner,
+                    std::mem::take(&mut attrs),
+                    docs,
+                )?);
             }
             Rule::class_decl => {
-                namespace
-                    .classes
-                    .push(lower_class(inner, std::mem::take(&mut attrs))?);
+                namespace.classes.push(lower_class(
+                    inner,
+                    std::mem::take(&mut attrs),
+                    doc.clone(),
+                    docs,
+                )?);
             }
             Rule::delegate_decl => {
-                namespace
-                    .delegates
-                    .push(lower_delegate(inner, std::mem::take(&mut attrs))?);
+                namespace.delegates.push(lower_delegate(
+                    inner,
+                    std::mem::take(&mut attrs),
+                    doc.clone(),
+                )?);
             }
             Rule::interface_decl => {
-                namespace
-                    .interfaces
-                    .push(lower_interface(inner, std::mem::take(&mut attrs))?);
+                namespace.interfaces.push(lower_interface(
+                    inner,
+                    std::mem::take(&mut attrs),
+                    doc.clone(),
+                    docs,
+                )?);
             }
             Rule::enum_decl => {
-                namespace
-                    .enums
-                    .push(lower_enum(inner, std::mem::take(&mut attrs))?);
+                namespace.enums.push(lower_enum(
+                    inner,
+                    std::mem::take(&mut attrs),
+                    doc.clone(),
+                    docs,
+                )?);
             }
             Rule::struct_decl => {
-                namespace
-                    .structs
-                    .push(lower_struct(inner, std::mem::take(&mut attrs))?);
+                namespace.structs.push(lower_struct(
+                    inner,
+                    std::mem::take(&mut attrs),
+                    doc.clone(),
+                    docs,
+                )?);
             }
             Rule::typedef_decl => {
-                namespace
-                    .typedefs
-                    .push(lower_typedef(inner, std::mem::take(&mut attrs))?);
+                namespace.typedefs.push(lower_typedef(
+                    inner,
+                    std::mem::take(&mut attrs),
+                    doc.clone(),
+                )?);
             }
             Rule::apicontract_decl => namespace.contracts.push(ApiContract {
                 name: identifier_from(inner)?,
+                doc: doc.clone(),
                 attrs: std::mem::take(&mut attrs),
             }),
             // Attribute declarations are parsed for completeness but do not produce
@@ -317,7 +364,12 @@ fn lower_member(namespace: &mut Namespace, pair: Pair<Rule>) -> Result<(), Strin
     Ok(())
 }
 
-fn lower_class(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Class, String> {
+fn lower_class(
+    pair: Pair<Rule>,
+    attrs: Vec<Attribute>,
+    doc: Option<String>,
+    docs: &DocComments,
+) -> Result<Class, String> {
     let mut is_static = false;
     let mut unsealed = false;
     let mut name = String::new();
@@ -332,12 +384,15 @@ fn lower_class(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Class, String>
             Rule::runtimeclass_kw => {}
             Rule::identifier => name = inner.as_str().to_string(),
             Rule::extends_list => extends = lower_extends(inner)?,
-            Rule::class_member => lower_class_member(inner, &name, &mut ctors, &mut members)?,
+            Rule::class_member => {
+                lower_class_member(inner, &name, &mut ctors, &mut members, docs)?;
+            }
             _ => {}
         }
     }
     Ok(Class {
         name,
+        doc,
         extends,
         unsealed,
         is_static,
@@ -374,26 +429,44 @@ fn lower_class_member(
     class_name: &str,
     ctors: &mut Vec<Ctor>,
     members: &mut Vec<Member>,
+    docs: &DocComments,
 ) -> Result<(), String> {
+    let doc = docs.before(first_token_start(&pair));
     let mut attrs = Vec::new();
     for inner in pair.into_inner() {
         match inner.as_rule() {
             Rule::attributes => attrs = lower_attributes(inner)?,
-            Rule::ctor_decl => {
-                ctors.push(lower_ctor(inner, class_name, std::mem::take(&mut attrs))?)
+            Rule::ctor_decl => ctors.push(lower_ctor(
+                inner,
+                class_name,
+                std::mem::take(&mut attrs),
+                doc.clone(),
+            )?),
+            Rule::method_decl => members.push(lower_method(
+                inner,
+                std::mem::take(&mut attrs),
+                doc.clone(),
+            )?),
+            Rule::property_decl => members.push(lower_property(
+                inner,
+                std::mem::take(&mut attrs),
+                doc.clone(),
+            )?),
+            Rule::event_decl => {
+                members.push(lower_event(inner, std::mem::take(&mut attrs), doc.clone())?)
             }
-            Rule::method_decl => members.push(lower_method(inner, std::mem::take(&mut attrs))?),
-            Rule::property_decl => members.push(lower_property(inner, std::mem::take(&mut attrs))?),
-            Rule::event_decl => members.push(lower_event(inner, std::mem::take(&mut attrs))?),
-            Rule::class_field_decl => {
-                members.extend(lower_class_field(inner, std::mem::take(&mut attrs))?)
-            }
+            Rule::class_field_decl => members.extend(lower_class_field(
+                inner,
+                std::mem::take(&mut attrs),
+                doc.clone(),
+            )?),
             Rule::scope_block => {
                 let mut scoped = Vec::new();
                 for scoped_member in inner.into_inner() {
-                    lower_class_member(scoped_member, class_name, ctors, &mut scoped)?;
+                    lower_class_member(scoped_member, class_name, ctors, &mut scoped, docs)?;
                 }
                 members.push(Member::Scope {
+                    doc: doc.clone(),
                     attrs: std::mem::take(&mut attrs),
                     members: scoped,
                 });
@@ -404,7 +477,12 @@ fn lower_class_member(
     Ok(())
 }
 
-fn lower_ctor(pair: Pair<Rule>, class_name: &str, attrs: Vec<Attribute>) -> Result<Ctor, String> {
+fn lower_ctor(
+    pair: Pair<Rule>,
+    class_name: &str,
+    attrs: Vec<Attribute>,
+    doc: Option<String>,
+) -> Result<Ctor, String> {
     let mut protected = false;
     let mut name = String::new();
     let mut params = Vec::new();
@@ -422,13 +500,18 @@ fn lower_ctor(pair: Pair<Rule>, class_name: &str, attrs: Vec<Attribute>) -> Resu
         ));
     }
     Ok(Ctor {
+        doc,
         attrs,
         params,
         protected,
     })
 }
 
-fn lower_method(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, String> {
+fn lower_method(
+    pair: Pair<Rule>,
+    attrs: Vec<Attribute>,
+    doc: Option<String>,
+) -> Result<Member, String> {
     let mut overridable = false;
     let mut protected = false;
     let mut is_static = false;
@@ -447,6 +530,7 @@ fn lower_method(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, Strin
         }
     }
     Ok(Member::Method {
+        doc,
         attrs,
         name,
         ret: ret.ok_or_else(|| "method has no return type".to_string())?,
@@ -457,7 +541,11 @@ fn lower_method(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, Strin
     })
 }
 
-fn lower_property(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, String> {
+fn lower_property(
+    pair: Pair<Rule>,
+    attrs: Vec<Attribute>,
+    doc: Option<String>,
+) -> Result<Member, String> {
     let mut overridable = false;
     let mut is_static = false;
     let mut protected = false;
@@ -484,6 +572,7 @@ fn lower_property(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, Str
         }
     }
     Ok(Member::Property {
+        doc,
         attrs,
         name,
         ty: ty.ok_or_else(|| "property has no type".to_string())?,
@@ -495,7 +584,11 @@ fn lower_property(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, Str
     })
 }
 
-fn lower_event(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, String> {
+fn lower_event(
+    pair: Pair<Rule>,
+    attrs: Vec<Attribute>,
+    doc: Option<String>,
+) -> Result<Member, String> {
     let mut is_static = false;
     let mut ty = None;
     let mut name = String::new();
@@ -508,6 +601,7 @@ fn lower_event(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, String
         }
     }
     Ok(Member::Event {
+        doc,
         attrs,
         name,
         ty: ty.ok_or_else(|| "event has no type".to_string())?,
@@ -516,7 +610,11 @@ fn lower_event(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Member, String
 }
 
 /// Field-style member: a read-write property, with `protected` accessors when marked.
-fn lower_class_field(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Vec<Member>, String> {
+fn lower_class_field(
+    pair: Pair<Rule>,
+    attrs: Vec<Attribute>,
+    doc: Option<String>,
+) -> Result<Vec<Member>, String> {
     let mut is_static = false;
     let mut protected = false;
     let mut ty = None;
@@ -534,6 +632,7 @@ fn lower_class_field(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Vec<Memb
     Ok(names
         .into_iter()
         .map(|name| Member::Property {
+            doc: doc.clone(),
             attrs: attrs.clone(),
             name,
             ty: ty.clone(),
@@ -546,7 +645,12 @@ fn lower_class_field(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Vec<Memb
         .collect())
 }
 
-fn lower_interface(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Interface, String> {
+fn lower_interface(
+    pair: Pair<Rule>,
+    attrs: Vec<Attribute>,
+    doc: Option<String>,
+    docs: &DocComments,
+) -> Result<Interface, String> {
     let mut name = String::new();
     let mut extends = Vec::new();
     let mut requires = Vec::new();
@@ -557,6 +661,7 @@ fn lower_interface(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Interface,
             Rule::extends_list => extends = lower_extends(inner)?,
             Rule::type_list => requires = lower_type_list(inner)?,
             Rule::interface_member => {
+                let member_doc = docs.before(first_token_start(&inner));
                 let mut member_attrs = Vec::new();
                 for member_inner in inner.into_inner() {
                     match member_inner.as_rule() {
@@ -564,18 +669,22 @@ fn lower_interface(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Interface,
                         Rule::method_decl => members.push(lower_method(
                             member_inner,
                             std::mem::take(&mut member_attrs),
+                            member_doc.clone(),
                         )?),
                         Rule::property_decl => members.push(lower_property(
                             member_inner,
                             std::mem::take(&mut member_attrs),
+                            member_doc.clone(),
                         )?),
                         Rule::event_decl => members.push(lower_event(
                             member_inner,
                             std::mem::take(&mut member_attrs),
+                            member_doc.clone(),
                         )?),
                         Rule::class_field_decl => members.extend(lower_class_field(
                             member_inner,
                             std::mem::take(&mut member_attrs),
+                            member_doc.clone(),
                         )?),
                         other => return Err(format!("unexpected interface member {other:?}")),
                     }
@@ -587,6 +696,7 @@ fn lower_interface(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Interface,
     }
     Ok(Interface {
         name,
+        doc,
         attrs,
         extends,
         requires,
@@ -605,7 +715,11 @@ fn lower_type_list(pair: Pair<Rule>) -> Result<Vec<Extends>, String> {
         .collect()
 }
 
-fn lower_delegate(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Delegate, String> {
+fn lower_delegate(
+    pair: Pair<Rule>,
+    attrs: Vec<Attribute>,
+    doc: Option<String>,
+) -> Result<Delegate, String> {
     let mut ret = None;
     let mut name = String::new();
     let mut params = Vec::new();
@@ -619,46 +733,54 @@ fn lower_delegate(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Delegate, S
     }
     Ok(Delegate {
         name,
+        doc,
         ret: ret.ok_or_else(|| "delegate has no return type".to_string())?,
         params,
         attrs,
     })
 }
 
-fn lower_enum(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Enum, String> {
+fn lower_enum(
+    pair: Pair<Rule>,
+    attrs: Vec<Attribute>,
+    doc: Option<String>,
+    docs: &DocComments,
+) -> Result<Enum, String> {
     let mut name = String::new();
     let mut values = Vec::new();
     for inner in pair.into_inner() {
         match inner.as_rule() {
             Rule::identifier => name = inner.as_str().to_string(),
-            Rule::enum_values => values = lower_enum_values(inner)?,
+            Rule::enum_values => values = lower_enum_values(inner, docs)?,
             _ => {}
         }
     }
     Ok(Enum {
         name,
+        doc,
         attrs,
         values,
     })
 }
 
-fn lower_enum_values(pair: Pair<Rule>) -> Result<Vec<EnumValue>, String> {
+fn lower_enum_values(pair: Pair<Rule>, docs: &DocComments) -> Result<Vec<EnumValue>, String> {
     if pair.as_rule() == Rule::enum_block {
         let values = pair
             .into_inner()
             .find(|inner| inner.as_rule() == Rule::enum_values);
         return match values {
-            Some(values) => lower_enum_values(values),
+            Some(values) => lower_enum_values(values, docs),
             None => Ok(Vec::new()),
         };
     }
     pair.into_inner()
         .filter(|inner| inner.as_rule() == Rule::enum_value)
-        .map(lower_enum_value)
+        .map(|value| lower_enum_value(value, docs))
         .collect()
 }
 
-fn lower_enum_value(pair: Pair<Rule>) -> Result<EnumValue, String> {
+fn lower_enum_value(pair: Pair<Rule>, docs: &DocComments) -> Result<EnumValue, String> {
+    let doc = docs.before(first_token_start(&pair));
     let mut attrs = Vec::new();
     let mut name = String::new();
     let mut value = None;
@@ -667,7 +789,7 @@ fn lower_enum_value(pair: Pair<Rule>) -> Result<EnumValue, String> {
         match inner.as_rule() {
             Rule::attributes => attrs = lower_attributes(inner)?,
             Rule::identifier => name = inner.as_str().to_string(),
-            Rule::enum_block => nested = lower_enum_values(inner)?,
+            Rule::enum_block => nested = lower_enum_values(inner, docs)?,
             Rule::enum_member => {
                 let (member, explicit) = lower_enum_member(inner)?;
                 name = member;
@@ -678,6 +800,7 @@ fn lower_enum_value(pair: Pair<Rule>) -> Result<EnumValue, String> {
     }
     Ok(EnumValue {
         name,
+        doc,
         value,
         attrs,
         nested,
@@ -697,13 +820,19 @@ fn lower_enum_member(pair: Pair<Rule>) -> Result<(String, Option<i64>), String> 
     Ok((name, value))
 }
 
-fn lower_struct(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Struct, String> {
+fn lower_struct(
+    pair: Pair<Rule>,
+    attrs: Vec<Attribute>,
+    doc: Option<String>,
+    docs: &DocComments,
+) -> Result<Struct, String> {
     let mut name = String::new();
     let mut fields = Vec::new();
     for inner in pair.into_inner() {
         match inner.as_rule() {
             Rule::identifier => name = inner.as_str().to_string(),
             Rule::struct_field => {
+                let field_doc = docs.before(first_token_start(&inner));
                 let mut field_attrs = Vec::new();
                 for field_inner in inner.into_inner() {
                     match field_inner.as_rule() {
@@ -711,6 +840,7 @@ fn lower_struct(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Struct, Strin
                         Rule::field_decl => fields.extend(lower_struct_field(
                             field_inner,
                             std::mem::take(&mut field_attrs),
+                            field_doc.clone(),
                         )?),
                         other => return Err(format!("unexpected struct field {other:?}")),
                     }
@@ -721,12 +851,17 @@ fn lower_struct(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Struct, Strin
     }
     Ok(Struct {
         name,
+        doc,
         attrs,
         fields,
     })
 }
 
-fn lower_struct_field(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Vec<Field>, String> {
+fn lower_struct_field(
+    pair: Pair<Rule>,
+    attrs: Vec<Attribute>,
+    doc: Option<String>,
+) -> Result<Vec<Field>, String> {
     let mut is_static = false;
     let mut ty = None;
     let mut names = Vec::new();
@@ -743,6 +878,7 @@ fn lower_struct_field(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Vec<Fie
         .into_iter()
         .map(|name| Field {
             name,
+            doc: doc.clone(),
             ty: ty.clone(),
             attrs: attrs.clone(),
             is_static,
@@ -750,7 +886,11 @@ fn lower_struct_field(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Vec<Fie
         .collect())
 }
 
-fn lower_typedef(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Typedef, String> {
+fn lower_typedef(
+    pair: Pair<Rule>,
+    attrs: Vec<Attribute>,
+    doc: Option<String>,
+) -> Result<Typedef, String> {
     let mut ty = None;
     let mut name = String::new();
     for inner in pair.into_inner() {
@@ -762,6 +902,7 @@ fn lower_typedef(pair: Pair<Rule>, attrs: Vec<Attribute>) -> Result<Typedef, Str
     }
     Ok(Typedef {
         name,
+        doc,
         ty: ty.ok_or_else(|| "typedef has no type".to_string())?,
         attrs,
     })
@@ -914,6 +1055,205 @@ fn lower_attr_value(pair: Pair<Rule>) -> Result<AttrArg, String> {
         Rule::r#type => Ok(AttrArg::Path(lower_type(inner)?)),
         other => Err(format!("unexpected attribute value {other:?}")),
     }
+}
+
+/// Byte offset of the declaration's first token, including its attributes.
+fn first_token_start(pair: &Pair<Rule>) -> usize {
+    pair.clone()
+        .into_inner()
+        .next()
+        .map_or_else(|| pair.as_span().start(), |first| first.as_span().start())
+}
+
+/// Documentation blocks recovered from source text; comments stay trivia in the grammar.
+struct DocComments<'a> {
+    source: &'a str,
+    comments: Vec<DocComment>,
+}
+
+struct DocComment {
+    /// Byte offset just past the comment's last line.
+    end: usize,
+    text: String,
+}
+
+impl<'a> DocComments<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            comments: scan_doc_comments(source),
+        }
+    }
+
+    /// The documentation block immediately above `offset`, if any.
+    fn before(&self, offset: usize) -> Option<String> {
+        self.comments
+            .iter()
+            .rev()
+            .find(|comment| {
+                comment.end <= offset && self.source[comment.end..offset].trim().is_empty()
+            })
+            .map(|comment| comment.text.clone())
+    }
+}
+
+fn scan_doc_comments(source: &str) -> Vec<DocComment> {
+    let bytes = source.as_bytes();
+    let mut comments = Vec::new();
+    let mut i = 0;
+    let mut in_string = false;
+    while i < bytes.len() {
+        if in_string {
+            match bytes[i] {
+                b'\\' => i = (i + 2).min(bytes.len()),
+                b'"' => {
+                    in_string = false;
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+            continue;
+        }
+        match bytes[i] {
+            b'"' => {
+                in_string = true;
+                i += 1;
+            }
+            b'/' => match bytes.get(i + 1) {
+                Some(b'/') => {
+                    if bytes.get(i + 2) == Some(&b'/')
+                        && bytes.get(i + 3) != Some(&b'/')
+                        && line_prefix_is_whitespace(source, i)
+                    {
+                        let Some((text, end)) = collect_line_doc(source, i) else {
+                            i = line_end(bytes, i);
+                            continue;
+                        };
+                        comments.push(DocComment { end, text });
+                        i = end;
+                    } else {
+                        i = line_end(bytes, i);
+                    }
+                }
+                Some(b'*') => {
+                    let doc_block = bytes
+                        .get(i + 2)
+                        .is_some_and(|byte| *byte == b'*' || *byte == b'!');
+                    if doc_block {
+                        let Some((text, end)) = collect_block_doc(source, i) else {
+                            i = bytes.len();
+                            continue;
+                        };
+                        if !text.is_empty() {
+                            comments.push(DocComment { end, text });
+                        }
+                        i = end;
+                    } else {
+                        i = skip_block_comment(bytes, i);
+                    }
+                }
+                _ => i += 1,
+            },
+            _ => i += 1,
+        }
+    }
+    comments
+}
+
+fn line_prefix_is_whitespace(source: &str, offset: usize) -> bool {
+    let line_start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
+    source[line_start..offset]
+        .chars()
+        .all(|c| c.is_whitespace() || c == '\u{feff}')
+}
+
+fn line_end(bytes: &[u8], from: usize) -> usize {
+    bytes[from..]
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(bytes.len(), |index| from + index + 1)
+}
+
+fn skip_block_comment(bytes: &[u8], from: usize) -> usize {
+    let mut i = from + 2;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            return i + 2;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// Collects adjacent `///` lines and returns their text and end offset.
+fn collect_line_doc(source: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = source.as_bytes();
+    let mut lines = Vec::new();
+    let mut line = start;
+    let mut end;
+    loop {
+        let newline = bytes[line..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(bytes.len(), |index| line + index);
+        let mut text = &source[line + 3..newline];
+        if let Some(stripped) = text.strip_suffix('\r') {
+            text = stripped;
+        }
+        lines.push(text.strip_prefix(' ').unwrap_or(text).to_string());
+        end = (newline + 1).min(bytes.len());
+        if newline == bytes.len() {
+            break;
+        }
+
+        // Only another adjacent `///` line continues the block.
+        let mut next = newline + 1;
+        while next < bytes.len() && matches!(bytes[next], b' ' | b'\t' | b'\r') {
+            next += 1;
+        }
+        if next + 3 > bytes.len()
+            || &bytes[next..next + 3] != b"///"
+            || bytes.get(next + 3) == Some(&b'/')
+        {
+            break;
+        }
+        line = next;
+    }
+    let text = lines.join("\n");
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some((text, end))
+    }
+}
+
+/// Collects a `/** ... */` block, stripping the usual leading `*`.
+fn collect_block_doc(source: &str, start: usize) -> Option<(String, usize)> {
+    let close = source[start + 2..].find("*/")? + start + 2;
+    let content_start = start + 3;
+    let raw = if content_start <= close {
+        &source[content_start..close]
+    } else {
+        // `/**/` has no content between the opening and closing delimiters.
+        ""
+    };
+    let mut lines: Vec<String> = raw
+        .lines()
+        .map(|line| {
+            let line = line.trim_end();
+            let line = line.trim_start();
+            let line = line.strip_prefix('*').unwrap_or(line);
+            line.strip_prefix(' ').unwrap_or(line).to_string()
+        })
+        .collect();
+    while lines.first().is_some_and(|line| line.is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    Some((lines.join("\n"), close + 2))
 }
 
 fn identifier_from(pair: Pair<Rule>) -> Result<String, String> {
