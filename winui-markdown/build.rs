@@ -111,6 +111,7 @@ fn main() {
             "src/bindings.rs",
             "--filter-file",
             "filters.txt",
+            "--modules",
             "--implement",
             "XamlToolkit.WinUI.Markdown.IMarkdownTextBlock",
             "--implement",
@@ -157,7 +158,6 @@ fn main() {
             "Microsoft.UI.Xaml.Controls.Control",
             "--compose",
             "Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer",
-            "--minimal",
             "--dead-code",
         ]
         .into_iter()
@@ -165,14 +165,9 @@ fn main() {
     );
     windows_bindgen::bindgen(args);
 
-    // windows-bindgen 0.100.0's non-flat `--minimal` output defines the event-handler
-    // `*Box` companions inside the delegate's namespace but refers to them by bare name
-    // from other namespaces (which only resolves with `--flat`).
+    // The module layout still nests the event-handler `*Box` companions under their
+    // delegate's namespace while other namespaces refer to them by bare name.
     fix_event_handler_boxes(&manifest_dir.join("src/bindings.rs"));
-
-    // windows-bindgen 0.100.0 gives the statics factory helper a `Result<R>` callback,
-    // while a `[noexcept]` member's wrapper returns its value directly.
-    fix_noexcept_statics_helper(&manifest_dir.join("src/bindings.rs"));
 
     // --- the callable event-handler delegate ----------------------------------------
     // Minimal-mode delegate bindings hide `Invoke`, but this control raises
@@ -194,62 +189,40 @@ fn main() {
         "src/delegate_bindings.rs".to_owned(),
         "--filter-file".to_owned(),
         "filters-delegate.txt".to_owned(),
+        "--modules".to_owned(),
         "--dead-code".to_owned(),
     ]);
+    add_delegate_invoke(&manifest_dir.join("src/delegate_bindings.rs"));
 }
 
-/// Rewrites the `IMarkdown*Statics` factory helpers in the generated bindings.
-///
-/// windows-bindgen 0.100.0 generates the callback as `FnOnce(&I) -> Result<R>` and the
-/// helper as `-> Result<R>`, but for a `[noexcept]` member it generates a wrapper that
-/// returns the value (or `Option<T>`) directly. Every member of both statics interfaces is
-/// noexcept, so the helper takes the value and maps only the factory lookup failure to
-/// `None`.
-fn fix_noexcept_statics_helper(path: &Path) {
-    let source = read_file(path);
-    let mut patched = String::with_capacity(source.len());
-    let mut replaced = 0usize;
-    let mut lines = source.lines();
-    while let Some(line) = lines.next() {
-        let trimmed = line.trim_start();
-        let indent = line.len() - trimmed.len();
-        let interface = trimmed
-            .strip_prefix("fn ")
-            .and_then(|rest| rest.split('<').next())
-            .filter(|name| *name == "IMarkdownTextBlockStatics" || *name == "IMarkdownViewStatics");
-        if let Some(interface) = interface {
-            let class = interface
-                .strip_prefix('I')
-                .and_then(|name| name.strip_suffix("Statics"))
-                .expect("a statics interface has the expected name");
-            replaced += 1;
-            let spaces = " ".repeat(indent);
-            patched.push_str(&format!(
-                "{spaces}fn {interface}<R, F: FnOnce(&{interface}) -> R>(\n\
-                 {spaces}    callback: F,\n\
-                 {spaces}) -> Option<R> {{\n\
-                 {spaces}    static SHARED: windows_core::imp::FactoryCache<\n\
-                 {spaces}        {class},\n\
-                 {spaces}        {interface},\n\
-                 {spaces}    > = windows_core::imp::FactoryCache::new();\n\
-                 {spaces}    SHARED.call(|this| Ok(callback(this))).ok()\n\
-                 {spaces}}}\n"
-            ));
-            for inner in lines.by_ref() {
-                if inner.len() - inner.trim_start().len() == indent && inner.trim() == "}" {
-                    break;
-                }
-            }
-            continue;
+/// windows-bindgen 0.101 emits the delegate vtable but no callable `Invoke`; the control
+/// raises `LinkClicked` itself and needs one.
+fn add_delegate_invoke(path: &Path) {
+    let mut source = read_file(path);
+    source = source.replace("Invoke: unsafe extern", "pub(crate) Invoke: unsafe extern");
+    source.push_str(
+        r#"
+impl<T: windows_core::RuntimeType + windows_core::Interface + 'static>
+    crate::delegate_bindings::Windows::Foundation::EventHandler<T>
+{
+    pub(crate) fn Invoke(
+        &self,
+        sender: &windows_core::IInspectable,
+        args: &T,
+    ) -> windows_core::Result<()> {
+        unsafe {
+            (windows_core::Interface::vtable(self).Invoke)(
+                windows_core::Interface::as_raw(self),
+                windows_core::Interface::as_raw(sender),
+                core::mem::transmute_copy::<T, windows_core::imp::AbiType<T>>(args),
+            )
+            .ok()
         }
-        patched.push_str(line);
-        patched.push('\n');
     }
-    assert_eq!(
-        replaced, 2,
-        "the statics helper shape changed; update fix_noexcept_statics_helper"
+}
+"#,
     );
-    write_file(path, &patched);
+    write_file(path, &source);
 }
 
 /// Qualifies the event-handler `*Box` references in the generated bindings and makes the

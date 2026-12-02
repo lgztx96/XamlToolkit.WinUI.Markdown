@@ -21,7 +21,7 @@ crate::xaml::declare_control_marker!(
 pub(crate) fn state_of(marker: &MARKDOWN_VIEW_MARKER) -> Rc<ViewState> {
     // SAFETY: only `MarkdownView` implements the marker.
     let implementation: &MarkdownView = unsafe { marker.as_impl() };
-    Rc::clone(&implementation.state)
+    implementation.state.get()
 }
 
 pub(crate) const OWNER: &str = CLASS_NAME;
@@ -70,100 +70,102 @@ pub(crate) static MEMBERS: &[&PropertyMember] = &[
 
 impl IMarkdownView_Impl for MarkdownView_Impl {
     fn Text(&self) -> Result<HSTRING> {
-        self.state.string(&TEXT)
+        self.state.get().string(&TEXT)
     }
 
     fn SetText(&self, value: &HSTRING) -> Result<()> {
-        self.state.reset_stream();
-        self.state.set_wide(&TEXT, value)?;
+        self.state.get().reset_stream();
+        self.state.get().set_wide(&TEXT, value)?;
         // Refresh even when the framework suppresses the callback for an identical value.
-        self.state.bump_text_revision();
-        self.state.invalidate();
+        self.state.get().bump_text_revision();
+        self.state.get().invalidate();
         Ok(())
     }
 
     fn Append(&self, text: &HSTRING) -> Result<()> {
-        if self.state.append_stream(text) {
-            self.state.invalidate();
+        if self.state.get().append_stream(text) {
+            self.state.get().invalidate();
         }
         Ok(())
     }
 
     fn Reset(&self) -> Result<()> {
-        self.state.reset_stream();
+        self.state.get().reset_stream();
         // Release the parsed tree, DirectWrite layouts and decoded images now: a Reset on
         // an unloaded or hidden view must not leave a large document resident.
-        self.state.release_document_caches();
-        self.state.set_wide(&TEXT, &HSTRING::from(""))?;
-        self.state.bump_text_revision();
-        self.state.clear_hover_cursor();
-        let _ = self.state.clear_hover_link();
-        self.state.invalidate();
+        self.state.get().release_document_caches();
+        self.state.get().set_wide(&TEXT, &HSTRING::from(""))?;
+        self.state.get().bump_text_revision();
+        self.state.get().clear_hover_cursor();
+        let _ = self.state.get().clear_hover_link();
+        self.state.get().invalidate();
         Ok(())
     }
 
     fn AutoScrollToEnd(&self) -> Result<bool> {
-        self.state.boolean(&AUTO_SCROLL_TO_END)
+        self.state.get().boolean(&AUTO_SCROLL_TO_END)
     }
 
     fn SetAutoScrollToEnd(&self, value: bool) -> Result<()> {
-        self.state.set_boolean(&AUTO_SCROLL_TO_END, value)
+        self.state.get().set_boolean(&AUTO_SCROLL_TO_END, value)
     }
 
     fn BaseUrl(&self) -> Result<HSTRING> {
-        self.state.string(&BASE_URL)
+        self.state.get().string(&BASE_URL)
     }
 
     fn SetBaseUrl(&self, value: &HSTRING) -> Result<()> {
-        self.state.set_wide(&BASE_URL, value)?;
-        self.state.refresh_base_url_cache();
+        self.state.get().set_wide(&BASE_URL, value)?;
+        self.state.get().refresh_base_url_cache();
         Ok(())
     }
 
     fn ImageProvider(&self) -> Result<IImageProvider> {
-        self.state.image_provider().ok_or_else(Error::empty)
+        self.state.get().image_provider().ok_or_else(Error::empty)
     }
 
     fn SetImageProvider(&self, value: Ref<IImageProvider>) -> Result<()> {
-        self.state.set_image_provider(value.cloned())
+        self.state.get().set_image_provider(value.cloned())
     }
 
     fn IsTextSelectionEnabled(&self) -> Result<bool> {
-        self.state.boolean(&IS_TEXT_SELECTION_ENABLED)
+        self.state.get().boolean(&IS_TEXT_SELECTION_ENABLED)
     }
 
     fn SetIsTextSelectionEnabled(&self, value: bool) -> Result<()> {
-        self.state.set_boolean(&IS_TEXT_SELECTION_ENABLED, value)
+        self.state
+            .get()
+            .set_boolean(&IS_TEXT_SELECTION_ENABLED, value)
     }
 
     fn CanCopy(&self) -> Result<bool> {
-        Ok(crate::markdown_view::control::can_copy(&self.state))
+        Ok(crate::markdown_view::control::can_copy(&self.state.get()))
     }
 
     fn SelectAll(&self) -> Result<()> {
-        crate::markdown_view::control::select_all(&self.state);
+        crate::markdown_view::control::select_all(&self.state.get());
         Ok(())
     }
 
     fn ClearSelection(&self) -> Result<()> {
-        crate::markdown_view::control::clear_selection(&self.state);
+        crate::markdown_view::control::clear_selection(&self.state.get());
         Ok(())
     }
 
     fn Copy(&self) -> Result<()> {
-        crate::markdown_view::control::copy_selection(&self.state)
+        crate::markdown_view::control::copy_selection(&self.state.get())
     }
 
     fn ScrollToEnd(&self) -> Result<()> {
-        crate::markdown_view::control::scroll_to_end(&self.state)
+        crate::markdown_view::control::scroll_to_end(&self.state.get())
     }
 
     fn LinkClicked(&self, handler: Ref<EventHandler<LinkClickedEventArgs>>) -> Result<i64> {
-        self.state.add_handler(handler)
+        self.state.get().add_handler(handler)
     }
 
     fn RemoveLinkClicked(&self, token: i64) -> Result<()> {
-        self.state.remove_handler(token);
+        self.state.get().remove_handler(token);
         Ok(())
     }
 }

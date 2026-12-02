@@ -51,10 +51,10 @@ impl Element for Table {
         if let Node::TableCell(cell) = &child {
             let _ = (|| -> Result<()> {
                 let container = cell.container();
-                Grid::SetColumn(container, cell.column_index())?;
-                Grid::SetRow(container, cell.row_index())?;
-                Grid::SetColumnSpan(container, 1)?;
-                Grid::SetRowSpan(container, 1)?;
+                grid_set_column(&container.cast::<FrameworkElement>()?, cell.column_index())?;
+                grid_set_row(&container.cast::<FrameworkElement>()?, cell.row_index())?;
+                grid_set_column_span(&container.cast::<FrameworkElement>()?, 1)?;
+                grid_set_row_span(&container.cast::<FrameworkElement>()?, 1)?;
                 self.table_element
                     .panel()
                     .cast::<IPanel>()?

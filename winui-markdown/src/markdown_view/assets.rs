@@ -12,11 +12,11 @@ use super::state::ViewState;
 use super::theme::{Palette, Rgba};
 use crate::extension;
 use crate::image_loader::read_buffer;
+use crate::local::UiWeak;
 use crate::math;
 use crate::winrt::*;
 use ratex_types::color::Color;
 use ratex_types::math_style::MathStyle;
-use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -869,8 +869,8 @@ fn hash_parts(parts: &[&str]) -> u64 {
     hasher.finish()
 }
 
-fn weak_state(state: &Rc<ViewState>) -> Option<Weak<properties::MARKDOWN_VIEW_MARKER>> {
-    state.marker().ok()?.downgrade().ok()
+fn weak_state(state: &Rc<ViewState>) -> Option<UiWeak<properties::MARKDOWN_VIEW_MARKER>> {
+    Some(UiWeak::new(state.marker().ok()?.downgrade().ok()?))
 }
 
 /// Image fetches and decodes run on this many dedicated workers. They must not run on the
@@ -880,7 +880,7 @@ fn weak_state(state: &Rc<ViewState>) -> Option<Weak<properties::MARKDOWN_VIEW_MA
 const IMAGE_WORKERS: usize = 4;
 
 struct ImageJob {
-    weak: Weak<properties::MARKDOWN_VIEW_MARKER>,
+    weak: UiWeak<properties::MARKDOWN_VIEW_MARKER>,
     dispatcher: DispatcherQueue,
     generation: u64,
     load_id: u64,
@@ -943,10 +943,11 @@ fn image_worker() {
 /// downloads are in flight instead of one per referenced image.
 fn request_provider_operation(
     queue: &IDispatcherQueue,
-    weak: &Weak<properties::MARKDOWN_VIEW_MARKER>,
+    weak: &UiWeak<properties::MARKDOWN_VIEW_MARKER>,
     uri: &Uri,
 ) -> Option<windows_future::IAsyncOperation<IRandomAccessStream>> {
     let (sender, receiver) = std::sync::mpsc::channel();
+    let sender = Mutex::new(sender);
     let weak = weak.clone();
     let uri = uri.clone();
     let handler = DispatcherQueueHandler::new(move || {
@@ -959,7 +960,9 @@ fn request_provider_operation(
                 .cast::<windows_future::IAsyncOperation<IRandomAccessStream>>()
                 .ok()
         });
-        let _ = sender.send(operation);
+        if let Ok(sender) = sender.lock() {
+            let _ = sender.send(operation);
+        }
     });
     if queue.TryEnqueue(&handler).is_err() {
         return None;
@@ -1002,13 +1005,13 @@ fn run_image_job(job: ImageJob) {
             Err(_) => ImageResult::Failed,
         },
     };
-    let result = RefCell::new(Some(result));
+    let result = Mutex::new(Some(result));
     let handler = DispatcherQueueHandler::new(move || {
         let Some(marker) = job.weak.upgrade() else {
             return;
         };
         let state = properties::state_of(&marker);
-        if let Some(result) = result.borrow_mut().take()
+        if let Some(result) = result.lock().ok().and_then(|mut guard| guard.take())
             && state.assets.borrow_mut().apply_image(
                 job.generation,
                 job.load_id,
@@ -1085,13 +1088,13 @@ fn spawn_math(state: &Rc<ViewState>, id: AssetId, layout: math::MathLayout) {
         let Ok(queue) = dispatcher.cast::<IDispatcherQueue>() else {
             return Ok(());
         };
-        let pixels = RefCell::new(Some(pixels));
+        let pixels = Mutex::new(Some(pixels));
         let handler = DispatcherQueueHandler::new(move || {
             let Some(marker) = weak.upgrade() else {
                 return;
             };
             let state = properties::state_of(&marker);
-            if let Some(pixels) = pixels.borrow_mut().take() {
+            if let Some(pixels) = pixels.lock().ok().and_then(|mut guard| guard.take()) {
                 state.assets.borrow_mut().apply_math(id, pixels);
                 state.invalidate();
             }
@@ -1140,13 +1143,13 @@ fn spawn_mermaid(state: &Rc<ViewState>, id: AssetId, source: String, dark: bool)
         let Ok(queue) = dispatcher.cast::<IDispatcherQueue>() else {
             return Ok(());
         };
-        let result = RefCell::new(Some(result));
+        let result = Mutex::new(Some(result));
         let handler = DispatcherQueueHandler::new(move || {
             let Some(marker) = weak.upgrade() else {
                 return;
             };
             let state = properties::state_of(&marker);
-            if let Some(result) = result.borrow_mut().take() {
+            if let Some(result) = result.lock().ok().and_then(|mut guard| guard.take()) {
                 state.assets.borrow_mut().apply_mermaid(id, result);
                 state.invalidate();
             }
@@ -2708,7 +2711,7 @@ mod tests {
         assert!(!referenced.contains(&id));
         let store = state.assets.borrow();
         assert!(store.get(id).is_none());
-        assert!(store.image_loads.get(&id).is_none());
+        assert!(!store.image_loads.contains_key(&id));
     }
 
     #[test]

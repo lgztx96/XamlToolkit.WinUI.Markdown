@@ -24,6 +24,7 @@ mod event;
 mod extension;
 mod highlight;
 mod image_loader;
+mod local;
 mod markdown_parse;
 mod markdown_text_block;
 mod markdown_view;
@@ -31,6 +32,7 @@ mod math;
 #[cfg(feature = "mermaid")]
 mod mermaid;
 mod registration;
+mod ui_thread;
 mod winrt;
 mod xaml;
 

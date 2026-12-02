@@ -26,7 +26,7 @@ doctest = false
 [build-dependencies]
 # Compiling the vendored md4c C parser (`vendor/md4c`).
 cc = "1.8"
-windows-bindgen = { version = "0.100.0" }
+windows-bindgen = { version = "0.101.0" }
 # The component's own IDL -> winmd compiler (`tools/winmdgen`): writes the same metadata
 # windows-rdl did, plus the runtimeclass member rows midlrt emits.
 winmdgen = { path = "../tools/winmdgen" }
@@ -41,12 +41,12 @@ xbfgen = { package = "xbfgen-rs", path = "../tools/xbfgen-rs" }
 serde_json = "1.0.154"
 
 [dependencies]
-windows-core = { version = "0.100.0" }
-windows-collections = { version = "0.100.0", features = ["std"] }
-windows-future = { version = "0.100.0" }
-windows-time = { version = "0.100.0" }
-windows-numerics = { version = "0.100.0" }
-windows-reference = { version = "0.100.0" }
+windows-core = { version = "0.101.0" }
+windows-collections = { version = "0.101.0", features = ["std"] }
+windows-future = { version = "0.101.0" }
+windows-time = { version = "0.101.0" }
+windows-numerics = { version = "0.101.0" }
+windows-reference = { version = "0.101.0" }
 
 futures = { version = "0.3", default-features = false, features = ["executor"] }
 

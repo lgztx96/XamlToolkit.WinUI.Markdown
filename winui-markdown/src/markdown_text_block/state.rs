@@ -2,6 +2,7 @@
 //! activation), the document/renderer, theme access, handlers, and image loading.
 use crate::delegate_bindings::Windows::Foundation::EventHandler as CallableEventHandler;
 use crate::elements::FlowDocument;
+use crate::local::UiWeak;
 use crate::renderer::WinUIRenderer;
 use crate::winrt::LinkClickedEventArgs as WinRTLinkClickedEventArgs;
 use crate::winrt::*;
@@ -62,6 +63,8 @@ pub(crate) struct State {
     /// The controlling unknown XAML sees; set once, at activation. Weak: XAML owns the
     /// control object (a strong reference here would keep every control alive).
     pub object: OnceCell<Weak<IInspectable>>,
+    /// The inner non-delegating object the overrides forward to.
+    pub(crate) base: OnceCell<IInspectable>,
     pub document: OnceCell<Rc<FlowDocument>>,
     pub renderer: RefCell<Option<Box<WinUIRenderer>>>,
     pub winrt_handlers: RefCell<Vec<(i64, CallableEventHandler<WinRTLinkClickedEventArgs>)>>,
@@ -84,7 +87,7 @@ pub(crate) struct State {
 #[derive(Clone)]
 pub(crate) struct RenderEpoch {
     generation: u64,
-    control: Weak<crate::properties::MARKDOWN_TEXT_BLOCK_MARKER>,
+    control: UiWeak<crate::properties::MARKDOWN_TEXT_BLOCK_MARKER>,
 }
 
 impl RenderEpoch {
@@ -92,7 +95,7 @@ impl RenderEpoch {
     pub(crate) fn now(state: &State) -> Self {
         Self {
             generation: state.render_generation.get(),
-            control: state.control_marker().unwrap_or_else(|_| Weak::new()),
+            control: UiWeak::new(state.control_marker().unwrap_or_else(|_| Weak::new())),
         }
     }
 
@@ -119,6 +122,7 @@ impl State {
     pub fn new() -> Rc<Self> {
         Rc::new(Self {
             object: OnceCell::new(),
+            base: OnceCell::new(),
             document: OnceCell::new(),
             renderer: RefCell::new(None),
             winrt_handlers: RefCell::new(Vec::new()),

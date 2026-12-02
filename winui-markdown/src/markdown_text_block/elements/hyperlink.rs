@@ -1,6 +1,7 @@
 use super::*;
 use crate::bindings::Windows::System::Launcher;
 use crate::extension;
+use crate::local::handler as local_handler;
 
 fn on_link_clicked(state: &Rc<State>, uri: &Uri, element: &impl Interface) -> bool {
     if crate::event::raise_link_clicked(state, uri) {
@@ -29,19 +30,22 @@ impl Hyperlink {
         set_foreground(&hyperlink, state.link_foreground().as_ref())?;
 
         let weak = state.control_marker()?;
-        let click = hyperlink.Click(move |sender, _args| {
-            let Some(hyperlink) = sender.as_ref() else {
-                return;
-            };
-            let Some(marker) = weak.upgrade() else {
-                return;
-            };
-            let state = crate::properties::state_of(&marker);
-            let Ok(uri) = hyperlink.NavigateUri() else {
-                return;
-            };
-            on_link_clicked(&state, &uri, hyperlink);
-        })?;
+        let click = hyperlink.Click(local_handler(
+            move |sender: Ref<crate::winrt::Hyperlink>,
+                  _args: Ref<crate::winrt::HyperlinkClickEventArgs>| {
+                let Some(hyperlink) = sender.as_ref() else {
+                    return;
+                };
+                let Some(marker) = weak.upgrade() else {
+                    return;
+                };
+                let state = crate::properties::state_of(&marker);
+                let Ok(uri) = hyperlink.NavigateUri() else {
+                    return;
+                };
+                on_link_clicked(&state, &uri, hyperlink);
+            },
+        ))?;
 
         let _ = click.into_token();
         Ok(Self { hyperlink, inline })
@@ -80,10 +84,8 @@ impl ImageLink {
         let uri = extension::get_uri(url, base_url)?;
         let weak = state.control_marker()?;
         let tapped_uri = uri.clone();
-        let tap = image
-            .handle()
-            .cast::<IUIElement>()?
-            .Tapped(move |_, args| {
+        let tap = image.handle().cast::<IUIElement>()?.Tapped(local_handler(
+            move |_, args: Ref<TappedRoutedEventArgs>| {
                 let Some(marker) = weak.upgrade() else {
                     return;
                 };
@@ -94,7 +96,8 @@ impl ImageLink {
                 if !crate::event::raise_link_clicked(&state, &tapped_uri) {
                     let _ = Launcher::LaunchUriAsync(&tapped_uri);
                 }
-            })?;
+            },
+        ))?;
         let _ = tap.into_token();
         Ok(Self { inline })
     }

@@ -419,19 +419,27 @@ pub fn xaml_typename(full_name: &str) -> TypeName {
     }
 }
 
-/// Composes a control and returns the **controlling unknown** to XAML.
+/// Composes a control and returns the **controlling unknown** to XAML plus the inner
+/// non-delegating object the overrides forward to.
 ///
 /// The marker interface must come first in `#[implement]` (it supplies the runtime class
 /// name); `DefaultStyleKey` is pointed at the class name so XAML finds the implicit style.
-pub fn compose_control<T: Compose>(implementation: T, class_name: &str) -> Result<IInspectable> {
+pub fn compose_control<T: Compose>(
+    implementation: T,
+    class_name: &str,
+) -> Result<(IInspectable, IInspectable)> {
     // SAFETY: the returned slot points into the outer object's allocation and `outer`
     // stays alive for the duration of the factory call.
     let (outer, slot) = unsafe { Compose::compose(implementation) };
     let factory: IControlFactory = windows_core::imp::load_factory::<Control, IControlFactory>()?;
     let inner = unsafe { create_instance(&factory, &outer, slot) }?;
-    set_default_style_key(&inner.cast::<IInspectable>()?, class_name)?;
-    let _ = &outer;
-    Ok(outer)
+    let control: IInspectable = inner.cast()?;
+    set_default_style_key(&control, class_name)?;
+    let base = slot
+        .as_ref()
+        .cloned()
+        .ok_or_else(windows_core::Error::empty)?;
+    Ok((outer, base))
 }
 
 /// # Safety
@@ -450,7 +458,7 @@ unsafe fn create_instance(
             &mut result__,
         )
         .ok()?;
-        windows_core::imp::Type::from_abi(result__)
+        windows_core::imp::from_abi(result__)
     }
 }
 
@@ -475,7 +483,7 @@ pub fn set_default_style_key(instance: &IInspectable, class_name: &str) -> Resul
 /// identifiers), then implement it for the control and list it first in `#[implement]`.
 macro_rules! declare_control_marker {
     ($name:ident, $vtbl:ident, $impl_trait:ident, $class_name:expr, $guid:literal) => {
-        ::windows_core::imp::define_interface!($name, $vtbl, $guid);
+        ::windows_core::imp::define_interface!($name, $vtbl, $guid, inspectable);
         impl ::windows_core::RuntimeType for $name {
             const SIGNATURE: ::windows_core::imp::ConstBuffer =
                 ::windows_core::imp::ConstBuffer::for_interface::<Self>();
@@ -492,7 +500,7 @@ macro_rules! declare_control_marker {
         impl $vtbl {
             pub const fn new<Identity: $impl_trait, const OFFSET: isize>() -> Self {
                 Self {
-                    base__: ::windows_core::IInspectable_Vtbl::new::<Identity, $name, OFFSET>(),
+                    base__: ::windows_core::IInspectable_Vtbl::new::<Identity, OFFSET>(),
                 }
             }
             pub fn matches(iid: &::windows_core::GUID) -> bool {

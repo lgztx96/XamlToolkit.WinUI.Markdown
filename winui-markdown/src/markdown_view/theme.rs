@@ -12,8 +12,22 @@ use windows_reference::IReference;
 
 /// Reads one colour from the host's XAML resources, accepting either a solid brush or a
 /// raw `Color`. A transparent value is treated as missing so the caller can fall back.
+fn application_current() -> windows_core::Result<Application> {
+    let statics: IApplicationStatics =
+        windows_core::imp::load_factory::<Application, IApplicationStatics>()?;
+    let mut result = core::ptr::null_mut();
+    unsafe {
+        (windows_core::Interface::vtable(&statics).Current)(
+            windows_core::Interface::as_raw(&statics),
+            &mut result,
+        )
+        .ok()?;
+        windows_core::imp::from_abi(result)
+    }
+}
+
 fn resource_color(key: &HSTRING) -> Option<Rgba> {
-    let resources = Application::Current().ok()?.Resources().ok()?;
+    let resources = application_current().ok()?.Resources().ok()?;
     let resources: IMap<IInspectable, IInspectable> = resources.cast().ok()?;
     let key = create_string_wide(key).ok()?;
     let value = resources.Lookup(&key).ok()?;

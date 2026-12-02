@@ -45,6 +45,92 @@ pub(crate) use crate::bindings::Windows::Web::Http::*;
 pub(crate) use crate::bindings::Windows::Win32::*;
 pub(crate) use crate::bindings::XamlToolkit::WinUI::Markdown::*;
 
+fn grid_statics() -> windows_core::Result<IGridStatics> {
+    windows_core::imp::load_factory::<Grid, IGridStatics>()
+}
+
+pub(crate) fn grid_get_row(element: &FrameworkElement) -> windows_core::Result<i32> {
+    let statics = grid_statics()?;
+    let mut value = 0;
+    unsafe {
+        (windows_core::Interface::vtable(&statics).GetRow)(
+            windows_core::Interface::as_raw(&statics),
+            windows_core::Interface::as_raw(element),
+            &mut value,
+        )
+        .ok()?;
+    }
+    Ok(value)
+}
+
+pub(crate) fn grid_get_column(element: &FrameworkElement) -> windows_core::Result<i32> {
+    let statics = grid_statics()?;
+    let mut value = 0;
+    unsafe {
+        (windows_core::Interface::vtable(&statics).GetColumn)(
+            windows_core::Interface::as_raw(&statics),
+            windows_core::Interface::as_raw(element),
+            &mut value,
+        )
+        .ok()?;
+    }
+    Ok(value)
+}
+
+pub(crate) fn grid_set_row(element: &FrameworkElement, value: i32) -> windows_core::Result<()> {
+    let statics = grid_statics()?;
+    unsafe {
+        (windows_core::Interface::vtable(&statics).SetRow)(
+            windows_core::Interface::as_raw(&statics),
+            windows_core::Interface::as_raw(element),
+            value,
+        )
+        .ok()
+    }
+}
+
+pub(crate) fn grid_set_column(element: &FrameworkElement, value: i32) -> windows_core::Result<()> {
+    let statics = grid_statics()?;
+    unsafe {
+        (windows_core::Interface::vtable(&statics).SetColumn)(
+            windows_core::Interface::as_raw(&statics),
+            windows_core::Interface::as_raw(element),
+            value,
+        )
+        .ok()
+    }
+}
+
+pub(crate) fn grid_set_row_span(
+    element: &FrameworkElement,
+    value: i32,
+) -> windows_core::Result<()> {
+    let statics = grid_statics()?;
+    unsafe {
+        (windows_core::Interface::vtable(&statics).SetRowSpan)(
+            windows_core::Interface::as_raw(&statics),
+            windows_core::Interface::as_raw(element),
+            value,
+        )
+        .ok()
+    }
+}
+
+pub(crate) fn grid_set_column_span(
+    element: &FrameworkElement,
+    value: i32,
+) -> windows_core::Result<()> {
+    let statics = grid_statics()?;
+    unsafe {
+        (windows_core::Interface::vtable(&statics).SetColumnSpan)(
+            windows_core::Interface::as_raw(&statics),
+            windows_core::Interface::as_raw(element),
+            value,
+        )
+        .ok()
+    }
+}
+
 /// Creates a WinRT string property value without converting the HSTRING to UTF-8.
 /// The generated `PropertyValue::CreateString` wrapper only accepts `&str`, while the
 /// underlying ABI already takes an HSTRING.
@@ -62,7 +148,7 @@ pub(crate) fn create_string_wide(
             core::mem::transmute_copy(value),
             &mut result,
         )
-        .and_then(|| windows_core::imp::Type::from_abi(result))
+        .and_then(|| windows_core::imp::from_abi(result))
     })
 }
 

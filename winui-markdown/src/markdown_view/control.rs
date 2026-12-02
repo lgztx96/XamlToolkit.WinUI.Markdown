@@ -10,11 +10,13 @@ use super::streaming::SourceText;
 use super::theme::Palette;
 use crate::bindings::Windows::System::{Launcher, VirtualKey, VirtualKeyModifiers};
 use crate::event::LinkClickedEventArgs;
+use crate::local::Local;
+use crate::local::{UiWeak, handler as local_handler};
 use crate::winrt::*;
 use crate::xaml::value;
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows_core::*;
 
@@ -32,42 +34,47 @@ const ASYNC_PARSE_THRESHOLD: usize = 256 * 1024;
     MARKDOWN_VIEW_MARKER,
     IMarkdownView,
     IFrameworkElementOverrides,
-    IUIElementOverrides
+    IUIElementOverrides,
+    Compose = true
 )]
 pub struct MarkdownView {
-    pub(crate) state: Rc<ViewState>,
+    pub(crate) state: Local<Rc<ViewState>>,
 }
 
 impl MARKDOWN_VIEW_MARKER_Impl for MarkdownView_Impl {}
 
 impl Drop for MarkdownView {
     fn drop(&mut self) {
-        crate::etw::object_destroyed(properties::CLASS_NAME, Rc::as_ptr(&self.state) as usize);
+        crate::etw::object_destroyed(properties::CLASS_NAME, self.state.id() as usize);
     }
 }
 
 pub(crate) fn activate() -> Result<IInspectable> {
     crate::registration::ensure_properties()?;
     let control = MarkdownView {
-        state: ViewState::new(),
+        state: Local::new(ViewState::new()),
     };
-    let outer = crate::xaml::compose_control(control, properties::CLASS_NAME)?;
+    let state_id = control.state.id();
+    let (outer, base) = crate::xaml::compose_control(control, properties::CLASS_NAME)?;
     let marker: MARKDOWN_VIEW_MARKER = outer.cast()?;
     let state = state_of(&marker);
+    let _ = state.base.set(base);
     state.set_object(&outer)?;
-    crate::etw::object_created(properties::CLASS_NAME, Rc::as_ptr(&state) as usize);
+    crate::etw::object_created(properties::CLASS_NAME, state_id as usize);
     // Keep accelerator setup best-effort: a host that overrides the template or the XAML
     // subsystem should still get a working view without selection shortcuts.
     let _ = install_selection_accelerators(&state, &outer);
 
     let framework: IFrameworkElement = outer.cast()?;
     // Keep the registration for the control's lifetime; a stored revoker would retain it.
-    let theme = framework.ActualThemeChanged(move |sender, _args| {
-        if let Some(state) = sender.as_ref().and_then(try_state_of) {
-            state.mark_palette_dirty();
-            state.invalidate();
-        }
-    })?;
+    let theme = framework.ActualThemeChanged(local_handler(
+        move |sender: Ref<FrameworkElement>, _args: Ref<IInspectable>| {
+            if let Some(state) = sender.as_ref().and_then(try_state_of) {
+                state.mark_palette_dirty();
+                state.invalidate();
+            }
+        },
+    ))?;
     let _ = theme.into_token();
     // Inherited typography and the system accent can change at runtime. The callbacks only
     // mark the palette dirty; the next render resolves it once instead of on every scroll.
@@ -93,13 +100,15 @@ fn install_typography_listeners(state: &Rc<ViewState>, object: &IInspectable) ->
         Control::FontSizeProperty()?,
     ] {
         let weak = weak.clone();
-        let callback = DependencyPropertyChangedCallback::new(move |_, _| {
-            if let Some(marker) = weak.upgrade() {
-                let state = state_of(&marker);
-                state.mark_palette_dirty();
-                state.invalidate();
-            }
-        });
+        let callback = DependencyPropertyChangedCallback::new(local_handler(
+            move |_: Ref<DependencyObject>, _: Ref<DependencyProperty>| {
+                if let Some(marker) = weak.upgrade() {
+                    let state = state_of(&marker);
+                    state.mark_palette_dirty();
+                    state.invalidate();
+                }
+            },
+        ));
         let _ = scope.RegisterPropertyChangedCallback(&property, &callback)?;
     }
     Ok(())
@@ -108,9 +117,8 @@ fn install_typography_listeners(state: &Rc<ViewState>, object: &IInspectable) ->
 /// UISettings raises its event on a worker; state access is deferred to the dispatcher.
 fn install_system_color_listener(state: &Rc<ViewState>) -> Result<()> {
     let settings = UISettings::new()?.cast::<IUISettings3>()?;
-    let weak = state.marker()?.downgrade()?;
+    let weak = UiWeak::new(state.marker()?.downgrade()?);
     let dispatcher = DispatcherQueue::GetForCurrentThread()?;
-    let queue = dispatcher.cast::<IDispatcherQueue>()?;
     let revoker = settings.ColorValuesChanged(move |_, _| {
         let weak = weak.clone();
         let handler = DispatcherQueueHandler::new(move || {
@@ -120,7 +128,7 @@ fn install_system_color_listener(state: &Rc<ViewState>) -> Result<()> {
                 state.invalidate();
             }
         });
-        let _ = queue.TryEnqueue(&handler);
+        let _ = dispatcher.TryEnqueue(&handler);
     })?;
     state.set_ui_settings_revoker(revoker);
     Ok(())
@@ -157,24 +165,26 @@ fn install_selection_accelerators(state: &Rc<ViewState>, object: &IInspectable) 
         // Setting it here as well would keep a reference to a control that never loads.
         accelerator.SetIsEnabled(enabled)?;
         let weak = marker.downgrade()?;
-        let revoker = accelerator.Invoked(move |_, args| {
-            let Some(marker) = weak.upgrade() else {
-                return;
-            };
-            let state = state_of(&marker);
-            if !state.is_text_selection_enabled() {
-                return;
-            }
-            match shortcut {
-                SelectionShortcut::Copy => {
-                    let _ = copy_selection(&state);
+        let revoker = accelerator.Invoked(local_handler(
+            move |_, args: Ref<KeyboardAcceleratorInvokedEventArgs>| {
+                let Some(marker) = weak.upgrade() else {
+                    return;
+                };
+                let state = state_of(&marker);
+                if !state.is_text_selection_enabled() {
+                    return;
                 }
-                SelectionShortcut::SelectAll => select_all(&state),
-            }
-            if let Ok(args) = args.ok() {
-                let _ = args.SetHandled(true);
-            }
-        })?;
+                match shortcut {
+                    SelectionShortcut::Copy => {
+                        let _ = copy_selection(&state);
+                    }
+                    SelectionShortcut::SelectAll => select_all(&state),
+                }
+                if let Ok(args) = args.ok() {
+                    let _ = args.SetHandled(true);
+                }
+            },
+        ))?;
         // The registration lives with the accelerator, which the collection owns.
         let _ = revoker.into_token();
         installed.push(accelerator);
@@ -267,21 +277,21 @@ fn ensure_context_flyout_subscription(state: &Rc<ViewState>) {
     };
 
     let weak_opened = Rc::downgrade(state);
-    let opened = flyout.Opened(move |_, _| {
+    let opened = flyout.Opened(local_handler(move |_, _: Ref<IInspectable>| {
         if let Some(state) = weak_opened.upgrade() {
             state.context_flyout_active.set(true);
             set_selection_highlight(&state, true);
         }
-    });
+    }));
     let weak_closed = Rc::downgrade(state);
-    let closed = flyout.Closed(move |_, _| {
+    let closed = flyout.Closed(local_handler(move |_, _: Ref<IInspectable>| {
         if let Some(state) = weak_closed.upgrade() {
             state.context_flyout_active.set(false);
             if !view_has_focus(&state) {
                 set_selection_highlight(&state, false);
             }
         }
-    });
+    }));
     if let (Ok(opened), Ok(closed)) = (opened, closed) {
         let mut revokers = state.context_flyout_revokers.borrow_mut();
         revokers.push(opened);
@@ -536,11 +546,11 @@ pub(crate) fn base_url_changed(
 
 impl IFrameworkElementOverrides_Impl for MarkdownView_Impl {
     fn OnApplyTemplate(&self) -> Result<()> {
-        if let Some(inner) = self.base.as_option() {
+        if let Some(inner) = self.state.get().base.get() {
             let base: IFrameworkElementOverrides = inner.cast()?;
             base.OnApplyTemplate()?;
         }
-        on_apply_template(&self.state)
+        on_apply_template(&self.state.get())
     }
 
     fn MeasureOverride(&self, available_size: &Size) -> Result<Size> {
@@ -551,18 +561,18 @@ impl IFrameworkElementOverrides_Impl for MarkdownView_Impl {
         let content_sized = !available_size.height.is_finite()
             && available_size.width.is_finite()
             && available_size.width > 0.0;
-        let mode_changed = self.state.set_content_sized(content_sized);
-        let needs_layout = content_sized
-            && !self.state.is_dirty()
-            && self.state.document_layout.borrow().is_none();
+        let state = self.state.get();
+        let mode_changed = state.set_content_sized(content_sized);
+        let needs_layout =
+            content_sized && !state.is_dirty() && state.document_layout.borrow().is_none();
         if mode_changed || needs_layout {
             // The first content-sized measure happens before the control has a height.
             // The render pass is what lays the document out and sets the sizer height;
             // that invalidates measure and the parent remeasures to the content height.
-            self.state.invalidate();
+            state.invalidate();
         }
 
-        let measured = match self.base.as_option().as_ref() {
+        let measured = match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IFrameworkElementOverrides>()?
                 .MeasureOverride(*available_size)?,
@@ -586,7 +596,7 @@ impl IFrameworkElementOverrides_Impl for MarkdownView_Impl {
     }
 
     fn ArrangeOverride(&self, final_size: &Size) -> Result<Size> {
-        match self.base.as_option().as_ref() {
+        match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IFrameworkElementOverrides>()?
                 .ArrangeOverride(*final_size),
@@ -595,7 +605,7 @@ impl IFrameworkElementOverrides_Impl for MarkdownView_Impl {
     }
 
     fn GoToElementStateCore(&self, state_name: &HSTRING, use_transitions: bool) -> Result<bool> {
-        match self.base.as_option().as_ref() {
+        match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IFrameworkElementOverrides>()?
                 .GoToElementStateCore(&state_name.to_string_lossy(), use_transitions),
@@ -606,11 +616,11 @@ impl IFrameworkElementOverrides_Impl for MarkdownView_Impl {
 
 impl IUIElementOverrides_Impl for MarkdownView_Impl {
     fn OnCreateAutomationPeer(&self) -> Result<AutomationPeer> {
-        super::automation::create_peer(Rc::clone(&self.state))
+        super::automation::create_peer(self.state.get())
     }
 
     fn OnDisconnectVisualChildren(&self) -> Result<()> {
-        match self.base.as_option().as_ref() {
+        match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IUIElementOverrides>()?
                 .OnDisconnectVisualChildren(),
@@ -623,7 +633,7 @@ impl IUIElementOverrides_Impl for MarkdownView_Impl {
         point: &Point,
         bounding_rect: &crate::bindings::Windows::Foundation::Rect,
     ) -> Result<windows_collections::IIterable<windows_collections::IIterable<Point>>> {
-        match self.base.as_option().as_ref() {
+        match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IUIElementOverrides>()?
                 .FindSubElementsForTouchTargeting(*point, *bounding_rect),
@@ -634,7 +644,7 @@ impl IUIElementOverrides_Impl for MarkdownView_Impl {
     fn GetChildrenInTabFocusOrder(
         &self,
     ) -> Result<windows_collections::IIterable<DependencyObject>> {
-        match self.base.as_option().as_ref() {
+        match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IUIElementOverrides>()?
                 .GetChildrenInTabFocusOrder(),
@@ -646,7 +656,7 @@ impl IUIElementOverrides_Impl for MarkdownView_Impl {
         &self,
         args: Ref<KeyboardAcceleratorInvokedEventArgs>,
     ) -> Result<()> {
-        match self.base.as_option().as_ref() {
+        match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IUIElementOverrides>()?
                 .OnKeyboardAcceleratorInvoked(args.as_ref()),
@@ -658,7 +668,7 @@ impl IUIElementOverrides_Impl for MarkdownView_Impl {
         &self,
         args: Ref<ProcessKeyboardAcceleratorEventArgs>,
     ) -> Result<()> {
-        match self.base.as_option().as_ref() {
+        match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IUIElementOverrides>()?
                 .OnProcessKeyboardAccelerators(args.as_ref()),
@@ -667,7 +677,7 @@ impl IUIElementOverrides_Impl for MarkdownView_Impl {
     }
 
     fn OnBringIntoViewRequested(&self, e: Ref<BringIntoViewRequestedEventArgs>) -> Result<()> {
-        match self.base.as_option().as_ref() {
+        match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IUIElementOverrides>()?
                 .OnBringIntoViewRequested(e.as_ref()),
@@ -680,7 +690,7 @@ impl IUIElementOverrides_Impl for MarkdownView_Impl {
         property_name: &HSTRING,
         animation_property_info: Ref<AnimationPropertyInfo>,
     ) -> Result<()> {
-        match self.base.as_option().as_ref() {
+        match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IUIElementOverrides>()?
                 .PopulatePropertyInfoOverride(
@@ -730,13 +740,15 @@ fn ensure_xaml_root_subscription(state: &Rc<ViewState>) {
     let Ok(weak_root) = root.downgrade() else {
         return;
     };
-    let Ok(revoker) = root.Changed(move |_, _| {
-        if let Some(marker) = weak.upgrade() {
-            let state = state_of(&marker);
-            state.reset_render_failures();
-            schedule_resize(&state);
-        }
-    }) else {
+    let Ok(revoker) = root.Changed(local_handler(
+        move |_: Ref<XamlRoot>, _: Ref<XamlRootChangedEventArgs>| {
+            if let Some(marker) = weak.upgrade() {
+                let state = state_of(&marker);
+                state.reset_render_failures();
+                schedule_resize(&state);
+            }
+        },
+    )) else {
         return;
     };
     state.set_xaml_root_subscription(weak_root, revoker.into_token());
@@ -880,69 +892,75 @@ fn subscribe_scroll_events(
     revokers: &mut Vec<EventRevoker>,
 ) -> Result<()> {
     let weak_view = weak.clone();
-    revokers.push(scroll.ViewChanged(move |_, _| {
-        if let Some(marker) = weak_view.upgrade() {
-            let state = state_of(&marker);
-            // A downward move can be our follow/settle scroll; an upward move is the
-            // user taking control, so stop pulling the view back to the end.
-            let anchor_target = state.take_anchor_scroll_target();
-            let offset = state.scroll_offset();
-            let scrollable = state
-                .scroll_viewer()
-                .and_then(|scroll| scroll.ScrollableHeight().ok())
-                .unwrap_or(0.0) as f32;
-            let at_bottom = scrollable <= 1.0 || scrollable - offset <= 1.0;
-            let scrolled_up = state.observe_scroll_offset(offset);
-            // A shrinking layout clamps the offset upward while the user is still at the
-            // bottom; only a scroll that actually leaves the bottom is user intent.
-            if user_left_bottom(scrolled_up, at_bottom, anchor_target.is_some()) {
-                if state.follow_bottom() {
-                    state.set_follow_suspended(true);
+    revokers.push(scroll.ViewChanged(local_handler(
+        move |_, _: Ref<ScrollViewerViewChangedEventArgs>| {
+            if let Some(marker) = weak_view.upgrade() {
+                let state = state_of(&marker);
+                // A downward move can be our follow/settle scroll; an upward move is the
+                // user taking control, so stop pulling the view back to the end.
+                let anchor_target = state.take_anchor_scroll_target();
+                let offset = state.scroll_offset();
+                let scrollable = state
+                    .scroll_viewer()
+                    .and_then(|scroll| scroll.ScrollableHeight().ok())
+                    .unwrap_or(0.0) as f32;
+                let at_bottom = scrollable <= 1.0 || scrollable - offset <= 1.0;
+                let scrolled_up = state.observe_scroll_offset(offset);
+                // A shrinking layout clamps the offset upward while the user is still at the
+                // bottom; only a scroll that actually leaves the bottom is user intent.
+                if user_left_bottom(scrolled_up, at_bottom, anchor_target.is_some()) {
+                    if state.follow_bottom() {
+                        state.set_follow_suspended(true);
+                    }
+                    state.set_follow_bottom(false);
+                    state.clear_scroll_target();
+                    state.end_scroll_to_end();
                 }
-                state.set_follow_bottom(false);
-                state.clear_scroll_target();
-                state.end_scroll_to_end();
+                // Once the user drags back to the bottom, resume an auto-scroll that their
+                // earlier upward gesture suspended.
+                if anchor_target.is_none()
+                    && !scrolled_up
+                    && at_bottom
+                    && state.follow_suspended()
+                    && state.auto_scroll_to_end()
+                {
+                    state.set_follow_suspended(false);
+                    state.set_follow_bottom(true);
+                }
+                // Our own anchor correction leaves the content in place, so the snapshot is
+                // already valid; only repaint instead of promoting/trimming everything again.
+                if anchor_target.is_some_and(|target| (offset - target).abs() < 0.5) {
+                    redraw_impl(&state, false);
+                    return;
+                }
+                // The content can move under a stationary pointer; don't retain a hover
+                // state for a link that is no longer beneath it.
+                state.clear_hover_cursor();
+                state.clear_hover_link();
+                redraw(&state);
             }
-            // Once the user drags back to the bottom, resume an auto-scroll that their
-            // earlier upward gesture suspended.
-            if anchor_target.is_none()
-                && !scrolled_up
-                && at_bottom
-                && state.follow_suspended()
-                && state.auto_scroll_to_end()
-            {
-                state.set_follow_suspended(false);
-                state.set_follow_bottom(true);
-            }
-            // Our own anchor correction leaves the content in place, so the snapshot is
-            // already valid; only repaint instead of promoting/trimming everything again.
-            if anchor_target.is_some_and(|target| (offset - target).abs() < 0.5) {
-                redraw_impl(&state, false);
-                return;
-            }
-            // The content can move under a stationary pointer; don't retain a hover
-            // state for a link that is no longer beneath it.
-            state.clear_hover_cursor();
-            state.clear_hover_link();
-            redraw(&state);
-        }
-    })?);
+        },
+    ))?);
 
     let weak_size = weak.clone();
     let scroll_element: IFrameworkElement = scroll.cast()?;
-    revokers.push(scroll_element.SizeChanged(move |_, _| {
-        if let Some(marker) = weak_size.upgrade() {
-            schedule_resize(&state_of(&marker));
-        }
-    })?);
+    revokers.push(scroll_element.SizeChanged(local_handler(
+        move |_, _: Ref<SizeChangedEventArgs>| {
+            if let Some(marker) = weak_size.upgrade() {
+                schedule_resize(&state_of(&marker));
+            }
+        },
+    ))?);
 
     let weak_host = weak.clone();
     if let Ok(framework) = host.cast::<IFrameworkElement>() {
-        revokers.push(framework.SizeChanged(move |_, _| {
-            if let Some(marker) = weak_host.upgrade() {
-                schedule_resize(&state_of(&marker));
-            }
-        })?);
+        revokers.push(framework.SizeChanged(local_handler(
+            move |_, _: Ref<SizeChangedEventArgs>| {
+                if let Some(marker) = weak_host.upgrade() {
+                    schedule_resize(&state_of(&marker));
+                }
+            },
+        ))?);
     }
     Ok(())
 }
@@ -955,50 +973,60 @@ fn subscribe_sizer_events(
     // The content sizer is the hit-test source inside the ScrollViewer: a transparent
     // background makes it receive pointer events without hiding the composition surface.
     let weak_press = weak.clone();
-    revokers.push(sizer_input.PointerPressed(move |_, args| {
-        if let Some(marker) = weak_press.upgrade()
-            && let Ok(args) = args.ok()
-        {
-            begin_selection(&state_of(&marker), args);
-        }
-    })?);
+    revokers.push(sizer_input.PointerPressed(local_handler(
+        move |_, args: Ref<PointerRoutedEventArgs>| {
+            if let Some(marker) = weak_press.upgrade()
+                && let Ok(args) = args.ok()
+            {
+                begin_selection(&state_of(&marker), args);
+            }
+        },
+    ))?);
 
     // PointerMoved is handled on the control below; registering it on the sizer too
     // would invoke move_selection twice because the event bubbles to the control.
 
     let weak_release = weak.clone();
-    revokers.push(sizer_input.PointerReleased(move |_, args| {
-        if let Some(marker) = weak_release.upgrade()
-            && let Ok(args) = args.ok()
-        {
-            end_selection(&state_of(&marker), args);
-        }
-    })?);
+    revokers.push(sizer_input.PointerReleased(local_handler(
+        move |_, args: Ref<PointerRoutedEventArgs>| {
+            if let Some(marker) = weak_release.upgrade()
+                && let Ok(args) = args.ok()
+            {
+                end_selection(&state_of(&marker), args);
+            }
+        },
+    ))?);
 
     let weak_exit = weak.clone();
-    revokers.push(sizer_input.PointerExited(move |_, _| {
-        if let Some(marker) = weak_exit.upgrade() {
-            let state = state_of(&marker);
-            state.clear_hover_cursor();
-            if state.clear_hover_link() {
-                repaint(&state);
+    revokers.push(sizer_input.PointerExited(local_handler(
+        move |_, _: Ref<PointerRoutedEventArgs>| {
+            if let Some(marker) = weak_exit.upgrade() {
+                let state = state_of(&marker);
+                state.clear_hover_cursor();
+                if state.clear_hover_link() {
+                    repaint(&state);
+                }
             }
-        }
-    })?);
+        },
+    ))?);
 
     let weak_cancel = weak.clone();
-    revokers.push(sizer_input.PointerCanceled(move |_, _| {
-        if let Some(marker) = weak_cancel.upgrade() {
-            cancel_selection(&state_of(&marker));
-        }
-    })?);
+    revokers.push(sizer_input.PointerCanceled(local_handler(
+        move |_, _: Ref<PointerRoutedEventArgs>| {
+            if let Some(marker) = weak_cancel.upgrade() {
+                cancel_selection(&state_of(&marker));
+            }
+        },
+    ))?);
 
     let weak_lost = weak.clone();
-    revokers.push(sizer_input.PointerCaptureLost(move |_, _| {
-        if let Some(marker) = weak_lost.upgrade() {
-            cancel_selection(&state_of(&marker));
-        }
-    })?);
+    revokers.push(sizer_input.PointerCaptureLost(local_handler(
+        move |_, _: Ref<PointerRoutedEventArgs>| {
+            if let Some(marker) = weak_lost.upgrade() {
+                cancel_selection(&state_of(&marker));
+            }
+        },
+    ))?);
     Ok(())
 }
 
@@ -1019,72 +1047,88 @@ fn install_control_events(
     let mut unloaded = None;
     let mut loaded = None;
     if let Some(framework) = &framework {
-        unloaded = Some(framework.Unloaded(move |sender, _| {
-            if let Some(state) = sender.as_ref().and_then(try_state_of) {
-                // A template child can reference its parent, so drop it while unloaded.
-                clear_template(&state);
-            }
-        })?);
-        loaded = Some(framework.Loaded(move |sender, _| {
-            if let Some(state) = sender.as_ref().and_then(try_state_of) {
-                // Rebuild after Unloaded; OnApplyTemplate retries if parts are missing.
-                let _ = on_apply_template(&state);
-            }
-        })?);
+        unloaded = Some(framework.Unloaded(local_handler(
+            move |sender: Ref<IInspectable>, _: Ref<RoutedEventArgs>| {
+                if let Some(state) = sender.as_ref().and_then(try_state_of) {
+                    // A template child can reference its parent, so drop it while unloaded.
+                    clear_template(&state);
+                }
+            },
+        ))?);
+        loaded = Some(framework.Loaded(local_handler(
+            move |sender: Ref<IInspectable>, _: Ref<RoutedEventArgs>| {
+                if let Some(state) = sender.as_ref().and_then(try_state_of) {
+                    // Rebuild after Unloaded; OnApplyTemplate retries if parts are missing.
+                    let _ = on_apply_template(&state);
+                }
+            },
+        ))?);
     }
 
     // Keep drag handlers on the control so selection can continue below the sizer.
-    let moved = control_input.PointerMoved(move |sender, args| {
-        if let Some(state) = sender.as_ref().and_then(try_state_of)
-            && let Ok(args) = args.ok()
-        {
-            move_selection(&state, args);
-        }
-    })?;
-    let released = control_input.PointerReleased(move |sender, args| {
-        if let Some(state) = sender.as_ref().and_then(try_state_of)
-            && let Ok(args) = args.ok()
-        {
-            end_selection(&state, args);
-        }
-    })?;
-    let got_focus = control_input.GotFocus(move |sender, _| {
-        if let Some(state) = sender.as_ref().and_then(try_state_of) {
-            set_selection_highlight(&state, true);
-        }
-    })?;
-    let lost_focus = control_input.LostFocus(move |sender, _| {
-        let Some(state) = sender.as_ref().and_then(try_state_of) else {
-            return;
-        };
-        if context_flyout_is_open(&state) {
-            ensure_context_flyout_subscription(&state);
-        } else {
-            set_selection_highlight(&state, false);
-        }
-    })?;
-    let context_requested = control_input.ContextRequested(move |sender, _| {
-        let Some(state) = sender.as_ref().and_then(try_state_of) else {
-            return;
-        };
-        if control_ui(&state)
-            .and_then(|element| element.ContextFlyout().ok())
-            .is_none()
-        {
-            return;
-        }
-        state.context_flyout_active.set(true);
-        ensure_context_flyout_subscription(&state);
-        set_selection_highlight(&state, true);
-    })?;
-    let context_canceled = control_input.ContextCanceled(move |sender, _| {
-        if let Some(state) = sender.as_ref().and_then(try_state_of) {
-            state.context_flyout_active.set(false);
-            if !view_has_focus(&state) {
+    let moved = control_input.PointerMoved(local_handler(
+        move |sender: Ref<IInspectable>, args: Ref<PointerRoutedEventArgs>| {
+            if let Some(state) = sender.as_ref().and_then(try_state_of)
+                && let Ok(args) = args.ok()
+            {
+                move_selection(&state, args);
+            }
+        },
+    ))?;
+    let released = control_input.PointerReleased(local_handler(
+        move |sender: Ref<IInspectable>, args: Ref<PointerRoutedEventArgs>| {
+            if let Some(state) = sender.as_ref().and_then(try_state_of)
+                && let Ok(args) = args.ok()
+            {
+                end_selection(&state, args);
+            }
+        },
+    ))?;
+    let got_focus = control_input.GotFocus(local_handler(
+        move |sender: Ref<IInspectable>, _: Ref<RoutedEventArgs>| {
+            if let Some(state) = sender.as_ref().and_then(try_state_of) {
+                set_selection_highlight(&state, true);
+            }
+        },
+    ))?;
+    let lost_focus = control_input.LostFocus(local_handler(
+        move |sender: Ref<IInspectable>, _: Ref<RoutedEventArgs>| {
+            let Some(state) = sender.as_ref().and_then(try_state_of) else {
+                return;
+            };
+            if context_flyout_is_open(&state) {
+                ensure_context_flyout_subscription(&state);
+            } else {
                 set_selection_highlight(&state, false);
             }
-        }
-    })?;
+        },
+    ))?;
+    let context_requested = control_input.ContextRequested(local_handler(
+        move |sender: Ref<UIElement>, _: Ref<ContextRequestedEventArgs>| {
+            let Some(state) = sender.as_ref().and_then(try_state_of) else {
+                return;
+            };
+            if control_ui(&state)
+                .and_then(|element| element.ContextFlyout().ok())
+                .is_none()
+            {
+                return;
+            }
+            state.context_flyout_active.set(true);
+            ensure_context_flyout_subscription(&state);
+            set_selection_highlight(&state, true);
+        },
+    ))?;
+    let context_canceled = control_input.ContextCanceled(local_handler(
+        move |sender: Ref<UIElement>, _: Ref<RoutedEventArgs>| {
+            if let Some(state) = sender.as_ref().and_then(try_state_of) {
+                state.context_flyout_active.set(false);
+                if !view_has_focus(&state) {
+                    set_selection_highlight(&state, false);
+                }
+            }
+        },
+    ))?;
 
     if let Some(revoker) = unloaded {
         let _ = revoker.into_token();
@@ -1106,50 +1150,52 @@ fn install_tap_handler(state: &Rc<ViewState>, control_input: &UIElement) -> Resu
     if state.tap_registered() {
         return Ok(());
     }
-    let tap = control_input.Tapped(move |sender, args| {
-        let Some(state) = sender.as_ref().and_then(try_state_of) else {
-            return;
-        };
-        if state.selection.borrow().is_active() {
-            return;
-        }
-        let Ok(args) = args.ok() else {
-            return;
-        };
-        let Some(scroll) = state.scroll_viewer() else {
-            return;
-        };
-        let Ok(scroll_element) = scroll.cast::<UIElement>() else {
-            return;
-        };
-        let Ok(point) = args.GetPosition(&scroll_element) else {
-            return;
-        };
-        let y = point.y + state.scroll_offset();
-        let x = point.x + state.horizontal_scroll_offset();
-        let url = state
-            .document_layout
-            .borrow()
-            .as_ref()
-            .and_then(|layout| layout.link_at(x, y))
-            .map(|link| link.url.clone());
-        let Some(url) = url else {
-            return;
-        };
-        if let Some(fragment) = url.strip_prefix('#')
-            && scroll_to_anchor(&state, fragment)
-        {
-            let _ = args.SetHandled(true);
-            return;
-        }
-        let _ = args.SetHandled(true);
-        if let Ok(uri) = crate::extension::get_uri(&url, &state.base_url()) {
-            let args: IInspectable = LinkClickedEventArgs::new(Some(uri.clone())).into();
-            if !state.invoke_handlers(&args) {
-                let _ = Launcher::LaunchUriAsync(&uri);
+    let tap = control_input.Tapped(local_handler(
+        move |sender: Ref<IInspectable>, args: Ref<TappedRoutedEventArgs>| {
+            let Some(state) = sender.as_ref().and_then(try_state_of) else {
+                return;
+            };
+            if state.selection.borrow().is_active() {
+                return;
             }
-        }
-    })?;
+            let Ok(args) = args.ok() else {
+                return;
+            };
+            let Some(scroll) = state.scroll_viewer() else {
+                return;
+            };
+            let Ok(scroll_element) = scroll.cast::<UIElement>() else {
+                return;
+            };
+            let Ok(point) = args.GetPosition(&scroll_element) else {
+                return;
+            };
+            let y = point.y + state.scroll_offset();
+            let x = point.x + state.horizontal_scroll_offset();
+            let url = state
+                .document_layout
+                .borrow()
+                .as_ref()
+                .and_then(|layout| layout.link_at(x, y))
+                .map(|link| link.url.clone());
+            let Some(url) = url else {
+                return;
+            };
+            if let Some(fragment) = url.strip_prefix('#')
+                && scroll_to_anchor(&state, fragment)
+            {
+                let _ = args.SetHandled(true);
+                return;
+            }
+            let _ = args.SetHandled(true);
+            if let Ok(uri) = crate::extension::get_uri(&url, &state.base_url()) {
+                let args: IInspectable = LinkClickedEventArgs::new(Some(uri.clone())).into();
+                if !state.invoke_handlers(&args) {
+                    let _ = Launcher::LaunchUriAsync(&uri);
+                }
+            }
+        },
+    ))?;
     let _ = tap.into_token();
     state.mark_tap_registered();
     Ok(())
@@ -1501,7 +1547,7 @@ fn schedule_parse(state: &Rc<ViewState>, source: &SourceText, revision: u64) -> 
         state.cancel_parse();
         return ParseSchedule::Failed;
     };
-    let Ok(weak) = marker.downgrade() else {
+    let Ok(weak) = marker.downgrade().map(UiWeak::new) else {
         state.cancel_parse();
         return ParseSchedule::Failed;
     };
@@ -1522,9 +1568,11 @@ fn schedule_parse(state: &Rc<ViewState>, source: &SourceText, revision: u64) -> 
             return Ok(());
         };
         let parsed = document::parse_wide(&worker_source);
-        let payload = std::cell::RefCell::new(Some((generation, parsed)));
+        let payload = Mutex::new(Some((generation, parsed)));
         let handler = DispatcherQueueHandler::new(move || {
-            let Some((generation, parsed)) = payload.borrow_mut().take() else {
+            let Some((generation, parsed)) =
+                payload.lock().ok().and_then(|mut payload| payload.take())
+            else {
                 return;
             };
             let Some(marker) = weak.upgrade() else {
@@ -1581,7 +1629,7 @@ fn schedule_parse_hstring(
         state.cancel_parse();
         return ParseSchedule::Failed;
     };
-    let Ok(weak) = marker.downgrade() else {
+    let Ok(weak) = marker.downgrade().map(UiWeak::new) else {
         state.cancel_parse();
         return ParseSchedule::Failed;
     };
@@ -1599,9 +1647,11 @@ fn schedule_parse_hstring(
             return Ok(());
         };
         let parsed = document::parse_hstring(&worker_text);
-        let payload = std::cell::RefCell::new(Some((generation, key, parsed)));
+        let payload = Mutex::new(Some((generation, key, parsed)));
         let handler = DispatcherQueueHandler::new(move || {
-            let Some((generation, key, parsed)) = payload.borrow_mut().take() else {
+            let Some((generation, key, parsed)) =
+                payload.lock().ok().and_then(|mut payload| payload.take())
+            else {
                 return;
             };
             let Some(marker) = weak.upgrade() else {
@@ -2491,6 +2541,7 @@ fn ensure_animation_rendering(state: &Rc<ViewState>) {
     let Ok(weak) = marker.downgrade() else {
         return;
     };
+    let weak = UiWeak::new(weak);
     let Ok(revoker) = CompositionTarget::Rendering(move |_, _| {
         if let Some(marker) = weak.upgrade() {
             tick_animations(&state_of(&marker));
