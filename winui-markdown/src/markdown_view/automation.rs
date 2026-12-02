@@ -8,45 +8,86 @@
 //! of the UI thread's live layout; selection and geometry are deliberately limited in this
 //! first phase.
 
+use super::properties::{MARKDOWN_VIEW_MARKER, state_of};
 use super::selection;
 use super::state::ViewState;
+use crate::local::UiWeak;
+use crate::ui_thread::UiThread;
 use crate::winrt::*;
-use std::cell::Cell;
-use std::rc::{Rc, Weak};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use windows_core::*;
 
 /// Creates the peer for the control's `OnCreateAutomationPeer`.
-pub(crate) fn create_peer(state: Rc<ViewState>) -> Result<AutomationPeer> {
+pub(crate) fn create_peer(state: std::rc::Rc<ViewState>) -> Result<AutomationPeer> {
     let owner: FrameworkElement = state.object()?.cast()?;
     // UIA objects are kept alive by the automation client; don't let a provider or range
     // extend the control's state (document, layout, assets) beyond the control's lifetime.
     let implementation = MarkdownViewAutomationPeer {
-        state: Rc::downgrade(&state),
+        state: UiWeak::new(state.marker()?.downgrade()?),
+        ui: UiThread::current()?,
+        base: Arc::new(OnceLock::new()),
     };
-    // The factory-created base half supplies the standard FrameworkElementAutomationPeer
-    // behavior; its override slots are the framework defaults, not this outer class.
-    FrameworkElementAutomationPeer::CreateInstanceWithOwner_compose(&owner, implementation)?.cast()
+    let base = Arc::clone(&implementation.base);
+    let (peer, inner) = compose_peer(&owner, implementation)?;
+    // A base reference that cannot be marshaled only loses the standard peer properties;
+    // the text pattern still works.
+    if let Ok(reference) = AgileReference::new(&inner) {
+        let _ = base.set(reference);
+    }
+    peer.cast()
 }
 
-fn composed_overrides(base: &ComposeBase) -> Result<IAutomationPeerOverrides> {
-    base.as_option()
-        .as_ref()
+/// The generated compose helper discards the inner non-delegating peer; keep it so the
+/// overrides can forward standard automation behavior.
+fn compose_peer(
+    owner: &FrameworkElement,
+    implementation: MarkdownViewAutomationPeer,
+) -> Result<(AutomationPeer, IInspectable)> {
+    let factory: IFrameworkElementAutomationPeerFactory = windows_core::imp::load_factory::<
+        FrameworkElementAutomationPeer,
+        IFrameworkElementAutomationPeerFactory,
+    >()?;
+    let (outer, slot) = unsafe { Compose::compose(implementation) };
+    let mut result = core::ptr::null_mut();
+    // SAFETY: `slot` points into the outer allocation and stays valid across the call.
+    unsafe {
+        (Interface::vtable(&factory).CreateInstanceWithOwner)(
+            Interface::as_raw(&factory),
+            Interface::as_raw(owner),
+            core::mem::transmute_copy(&outer),
+            slot as *mut Option<IInspectable> as *mut *mut core::ffi::c_void,
+            &mut result,
+        )
+        .ok()?;
+    }
+    let peer: AutomationPeer = unsafe { windows_core::imp::from_abi(result)? };
+    let inner = slot.as_ref().cloned().ok_or_else(|| Error::from(E_FAIL))?;
+    Ok((peer, inner))
+}
+
+fn composed_overrides(
+    base: &OnceLock<AgileReference<IInspectable>>,
+) -> Result<IAutomationPeerOverrides> {
+    base.get()
         .ok_or_else(|| Error::from(E_FAIL))?
+        .resolve()?
         .cast()
 }
 
-#[implement(IAutomationPeerOverrides)]
+#[implement(IAutomationPeerOverrides, Compose = true)]
 struct MarkdownViewAutomationPeer {
-    state: Weak<ViewState>,
+    state: UiWeak<MARKDOWN_VIEW_MARKER>,
+    ui: UiThread,
+    base: Arc<OnceLock<AgileReference<IInspectable>>>,
 }
 
 impl IAutomationPeerOverrides_Impl for MarkdownViewAutomationPeer_Impl {
     fn GetPatternCore(&self, pattern_interface: PatternInterface) -> Result<IInspectable> {
         if pattern_interface == PatternInterface::Text {
-            let state = self.state.upgrade().ok_or_else(|| Error::from(E_FAIL))?;
             let provider: IInspectable = MarkdownTextProvider {
-                state: Rc::downgrade(&state),
+                state: self.state.clone(),
+                ui: self.ui.clone(),
             }
             .into();
             Ok(provider)
@@ -171,19 +212,19 @@ impl IAutomationPeerOverrides_Impl for MarkdownViewAutomationPeer_Impl {
         // point selection resolve to another UIA element (often the parent TabView).
         let base = self
             .base
-            .as_option()
-            .as_ref()
-            .ok_or_else(|| Error::from(E_FAIL))?;
+            .get()
+            .ok_or_else(|| Error::from(E_FAIL))?
+            .resolve()?;
         base.cast()
     }
 
     fn GetElementFromPointCore(&self, _point: &Point) -> Result<IInspectable> {
         let base = self
             .base
-            .as_option()
-            .as_ref()
-            .ok_or_else(|| Error::from(E_FAIL))?;
-        Ok(base.clone())
+            .get()
+            .ok_or_else(|| Error::from(E_FAIL))?
+            .resolve()?;
+        Ok(base)
     }
 
     fn GetFocusedElementCore(&self) -> Result<IInspectable> {
@@ -269,24 +310,52 @@ impl IAutomationPeerOverrides_Impl for MarkdownViewAutomationPeer_Impl {
 
 #[implement(ITextProvider)]
 struct MarkdownTextProvider {
-    state: Weak<ViewState>,
+    state: UiWeak<MARKDOWN_VIEW_MARKER>,
+    ui: UiThread,
 }
 
 impl MarkdownTextProvider {
-    fn state(&self) -> Result<Rc<ViewState>> {
-        self.state.upgrade().ok_or_else(|| Error::from(E_FAIL))
+    fn text(&self) -> Result<Arc<Vec<u16>>> {
+        let weak = self.state.clone();
+        self.ui
+            .invoke(move || {
+                let marker = weak.upgrade()?;
+                let state = state_of(&marker);
+                Some(state.automation_text())
+            })?
+            .ok_or_else(|| Error::from(E_FAIL))
     }
 
-    fn text(&self) -> Result<Arc<Vec<u16>>> {
-        Ok(self.state()?.automation_text())
+    fn selection(&self, text_len: usize) -> Result<Option<(usize, usize)>> {
+        let weak = self.state.clone();
+        self.ui
+            .invoke(move || {
+                let marker = weak.upgrade()?;
+                let state = state_of(&marker);
+                Some(selection_range(&state, text_len))
+            })?
+            .ok_or_else(|| Error::from(E_FAIL))
+    }
+
+    fn visible_range(&self, text_len: usize) -> Result<Option<(usize, usize)>> {
+        let weak = self.state.clone();
+        self.ui
+            .invoke(move || {
+                let marker = weak.upgrade()?;
+                let state = state_of(&marker);
+                Some(visible_range(&state, text_len))
+            })?
+            .ok_or_else(|| Error::from(E_FAIL))
     }
 
     fn range(&self, text: &Arc<Vec<u16>>, start: usize, end: usize) -> Result<ITextRangeProvider> {
+        let start = start.min(text.len());
         let object: IInspectable = MarkdownTextRange {
-            state: Weak::clone(&self.state),
+            state: self.state.clone(),
+            ui: self.ui.clone(),
             text: Arc::clone(text),
-            start: Cell::new(start.min(text.len())),
-            end: Cell::new(end.min(text.len()).max(start.min(text.len()))),
+            start: AtomicUsize::new(start),
+            end: AtomicUsize::new(end.min(text.len()).max(start)),
         }
         .into();
         object.cast()
@@ -300,9 +369,8 @@ impl ITextProvider_Impl for MarkdownTextProvider_Impl {
     }
 
     fn SupportedTextSelection(&self) -> Result<SupportedTextSelection> {
-        let state = self.state()?;
-        let text = state.automation_text();
-        Ok(if selection_range(&state, text.len()).is_some() {
+        let text = self.text()?;
+        Ok(if self.selection(text.len())?.is_some() {
             SupportedTextSelection::Single
         } else {
             SupportedTextSelection::None
@@ -310,9 +378,8 @@ impl ITextProvider_Impl for MarkdownTextProvider_Impl {
     }
 
     fn GetSelection(&self) -> Result<Array<ITextRangeProvider>> {
-        let state = self.state()?;
-        let text = state.automation_text();
-        match selection_range(&state, text.len()) {
+        let text = self.text()?;
+        match self.selection(text.len())? {
             Some((start, end)) => {
                 let range = self.range(&text, start, end)?;
                 Ok(Array::from_slice(&[Some(range)]))
@@ -322,31 +389,9 @@ impl ITextProvider_Impl for MarkdownTextProvider_Impl {
     }
 
     fn GetVisibleRanges(&self) -> Result<Array<ITextRangeProvider>> {
-        let state = self.state()?;
-        let text = state.automation_text();
-        if let Some(map) = state.automation_flat()
-            && map.text.len() == text.len()
-            && let Some(scroll) = state.scroll_viewer.borrow().as_ref()
-        {
-            let top = scroll.VerticalOffset().unwrap_or(0.0) as f32;
-            let viewport = scroll.ViewportHeight().unwrap_or(0.0) as f32;
-            if viewport > 0.0 {
-                let first = map
-                    .spans
-                    .iter()
-                    .find(|span| span.top + span.height >= top && span.top <= top + viewport);
-                let last = map
-                    .spans
-                    .iter()
-                    .rev()
-                    .find(|span| span.top + span.height >= top && span.top <= top + viewport);
-                if let (Some(first), Some(last)) = (first, last) {
-                    let range = self.range(&text, first.flat_start, last.flat_end)?;
-                    return Ok(Array::from_slice(&[Some(range)]));
-                }
-            }
-        }
-        let range = self.range(&text, 0, text.len())?;
+        let text = self.text()?;
+        let (start, end) = self.visible_range(text.len())?.unwrap_or((0, text.len()));
+        let range = self.range(&text, start, end)?;
         Ok(Array::from_slice(&[Some(range)]))
     }
 
@@ -363,32 +408,32 @@ impl ITextProvider_Impl for MarkdownTextProvider_Impl {
 
 #[implement(ITextRangeProvider, IMarkdownTextRangeOffsets)]
 struct MarkdownTextRange {
-    state: Weak<ViewState>,
+    state: UiWeak<MARKDOWN_VIEW_MARKER>,
+    ui: UiThread,
     text: Arc<Vec<u16>>,
-    start: Cell<usize>,
-    end: Cell<usize>,
+    start: AtomicUsize,
+    end: AtomicUsize,
 }
 
 impl MarkdownTextRange {
     fn bounds(&self) -> (usize, usize) {
-        let start = self.start.get().min(self.text.len());
-        let end = self.end.get().min(self.text.len()).max(start);
+        let start = self.start.load(Ordering::Relaxed).min(self.text.len());
+        let end = self
+            .end
+            .load(Ordering::Relaxed)
+            .min(self.text.len())
+            .max(start);
         (start, end)
-    }
-
-    fn flat_map(&self) -> Option<Arc<selection::FlatLayout>> {
-        let state = self.state.upgrade()?;
-        let map = state.automation_flat()?;
-        (map.text.len() == self.text.len()).then_some(map)
     }
 
     fn clone_range(&self) -> Result<ITextRangeProvider> {
         let (start, end) = self.bounds();
         let object: IInspectable = MarkdownTextRange {
-            state: Weak::clone(&self.state),
+            state: self.state.clone(),
+            ui: self.ui.clone(),
             text: Arc::clone(&self.text),
-            start: Cell::new(start),
-            end: Cell::new(end),
+            start: AtomicUsize::new(start),
+            end: AtomicUsize::new(end),
         }
         .into();
         object.cast()
@@ -468,8 +513,8 @@ impl ITextRangeProvider_Impl for MarkdownTextRange_Impl {
 
     fn ExpandToEnclosingUnit(&self, unit: TextUnit) -> Result<()> {
         let (start, end) = self.unit_bounds(unit);
-        self.start.set(start);
-        self.end.set(end);
+        self.start.store(start, Ordering::Relaxed);
+        self.end.store(end, Ordering::Relaxed);
         Ok(())
     }
 
@@ -501,10 +546,11 @@ impl ITextRangeProvider_Impl for MarkdownTextRange_Impl {
         match found {
             Some((start, end)) => {
                 let object: IInspectable = MarkdownTextRange {
-                    state: Weak::clone(&self.state),
+                    state: self.state.clone(),
+                    ui: self.ui.clone(),
                     text: Arc::clone(&self.text),
-                    start: Cell::new(start),
-                    end: Cell::new(end),
+                    start: AtomicUsize::new(start),
+                    end: AtomicUsize::new(end),
                 }
                 .into();
                 object.cast()
@@ -549,8 +595,8 @@ impl ITextRangeProvider_Impl for MarkdownTextRange_Impl {
             } else {
                 (start, end)
             };
-            self.start.set(new_start);
-            self.end.set(new_end);
+            self.start.store(new_start, Ordering::Relaxed);
+            self.end.store(new_end, Ordering::Relaxed);
             return Ok(count.signum() * i32::from(new_start != start || new_end != end));
         }
         let mut start = start;
@@ -574,8 +620,8 @@ impl ITextRangeProvider_Impl for MarkdownTextRange_Impl {
             }
             moved += count.signum();
         }
-        self.start.set(start);
-        self.end.set(end);
+        self.start.store(start, Ordering::Relaxed);
+        self.end.store(end, Ordering::Relaxed);
         Ok(moved)
     }
 
@@ -586,9 +632,9 @@ impl ITextRangeProvider_Impl for MarkdownTextRange_Impl {
         count: i32,
     ) -> Result<i32> {
         let mut value = if endpoint == TextPatternRangeEndpoint::Start {
-            self.start.get()
+            self.start.load(Ordering::Relaxed)
         } else {
-            self.end.get()
+            self.end.load(Ordering::Relaxed)
         };
         let mut moved = 0;
         for _ in 0..count.abs() {
@@ -604,9 +650,15 @@ impl ITextRangeProvider_Impl for MarkdownTextRange_Impl {
             moved += count.signum();
         }
         if endpoint == TextPatternRangeEndpoint::Start {
-            self.start.set(value.min(self.end.get()));
+            self.start.store(
+                value.min(self.end.load(Ordering::Relaxed)),
+                Ordering::Relaxed,
+            );
         } else {
-            self.end.set(value.max(self.start.get()));
+            self.end.store(
+                value.max(self.start.load(Ordering::Relaxed)),
+                Ordering::Relaxed,
+            );
         }
         Ok(moved)
     }
@@ -629,36 +681,50 @@ impl ITextRangeProvider_Impl for MarkdownTextRange_Impl {
             other.End()? as usize
         };
         if endpoint == TextPatternRangeEndpoint::Start {
-            self.start.set(value.min(self.end.get()));
+            self.start.store(
+                value.min(self.end.load(Ordering::Relaxed)),
+                Ordering::Relaxed,
+            );
         } else {
-            self.end.set(value.max(self.start.get()));
+            self.end.store(
+                value.max(self.start.load(Ordering::Relaxed)),
+                Ordering::Relaxed,
+            );
         }
         Ok(())
     }
 
     fn Select(&self) -> Result<()> {
-        let Some(state) = self.state.upgrade() else {
-            return Ok(());
-        };
+        let weak = self.state.clone();
         let (start, end) = self.bounds();
-        let Some(map) = self.flat_map() else {
-            return Ok(());
-        };
-        let (Some(anchor), Some(focus)) = (
-            selection::point_at_flat_offset(&map, start),
-            selection::point_at_flat_offset(&map, end),
-        ) else {
-            return Ok(());
-        };
-        let mut selection = state.selection.borrow_mut();
-        selection.anchor = Some(anchor);
-        selection.focus = Some(focus);
-        selection.select_all = false;
-        selection.visible = true;
-        selection.dragging = false;
-        selection.press = None;
-        drop(selection);
-        state.invalidate();
+        let text_len = self.text.len();
+        self.ui.invoke(move || {
+            let Some(marker) = weak.upgrade() else {
+                return;
+            };
+            let state = state_of(&marker);
+            let Some(map) = state.automation_flat() else {
+                return;
+            };
+            if map.text.len() != text_len {
+                return;
+            }
+            let (Some(anchor), Some(focus)) = (
+                selection::point_at_flat_offset(&map, start),
+                selection::point_at_flat_offset(&map, end),
+            ) else {
+                return;
+            };
+            let mut selection = state.selection.borrow_mut();
+            selection.anchor = Some(anchor);
+            selection.focus = Some(focus);
+            selection.select_all = false;
+            selection.visible = true;
+            selection.dragging = false;
+            selection.press = None;
+            drop(selection);
+            state.invalidate();
+        })?;
         Ok(())
     }
 
@@ -667,38 +733,75 @@ impl ITextRangeProvider_Impl for MarkdownTextRange_Impl {
     }
 
     fn RemoveFromSelection(&self) -> Result<()> {
-        if let Some(state) = self.state.upgrade() {
+        let weak = self.state.clone();
+        self.ui.invoke(move || {
+            let Some(marker) = weak.upgrade() else {
+                return;
+            };
+            let state = state_of(&marker);
             state.selection.borrow_mut().clear();
             state.invalidate();
-        }
+        })?;
         Ok(())
     }
 
     fn ScrollIntoView(&self, _align_to_top: bool) -> Result<()> {
-        let Some(state) = self.state.upgrade() else {
-            return Ok(());
-        };
+        let weak = self.state.clone();
         let (start, _) = self.bounds();
-        let Some(map) = self.flat_map() else {
-            return Ok(());
-        };
-        let Some(span) = map
-            .spans
-            .iter()
-            .find(|span| span.flat_start <= start && start < span.flat_end)
-            .or_else(|| map.spans.iter().find(|span| span.flat_start >= start))
-        else {
-            return Ok(());
-        };
-        if let Some(scroll) = state.scroll_viewer.borrow().as_ref() {
-            let _ = scroll.ScrollToVerticalOffset(span.top as f64 - 8.0);
-        }
+        let text_len = self.text.len();
+        self.ui.invoke(move || {
+            let Some(marker) = weak.upgrade() else {
+                return;
+            };
+            let state = state_of(&marker);
+            let Some(map) = state.automation_flat() else {
+                return;
+            };
+            if map.text.len() != text_len {
+                return;
+            }
+            let Some(span) = map
+                .spans
+                .iter()
+                .find(|span| span.flat_start <= start && start < span.flat_end)
+                .or_else(|| map.spans.iter().find(|span| span.flat_start >= start))
+            else {
+                return;
+            };
+            if let Some(scroll) = state.scroll_viewer.borrow().as_ref() {
+                let _ = scroll.ScrollToVerticalOffset(span.top as f64 - 8.0);
+            }
+        })?;
         Ok(())
     }
 
     fn GetChildren(&self) -> Result<Array<IRawElementProviderSimple>> {
         Ok(Array::new())
     }
+}
+
+fn visible_range(state: &ViewState, text_len: usize) -> Option<(usize, usize)> {
+    let map = state.automation_flat()?;
+    if map.text.len() != text_len {
+        return None;
+    }
+    let scroll = state.scroll_viewer.borrow();
+    let scroll = scroll.as_ref()?;
+    let top = scroll.VerticalOffset().unwrap_or(0.0) as f32;
+    let viewport = scroll.ViewportHeight().unwrap_or(0.0) as f32;
+    if viewport <= 0.0 {
+        return None;
+    }
+    let first = map
+        .spans
+        .iter()
+        .find(|span| span.top + span.height >= top && span.top <= top + viewport)?;
+    let last = map
+        .spans
+        .iter()
+        .rev()
+        .find(|span| span.top + span.height >= top && span.top <= top + viewport)?;
+    Some((first.flat_start, last.flat_end))
 }
 
 fn selection_range(state: &ViewState, text_len: usize) -> Option<(usize, usize)> {

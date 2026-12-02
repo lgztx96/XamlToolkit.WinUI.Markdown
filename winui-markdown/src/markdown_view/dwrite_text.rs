@@ -153,7 +153,7 @@ impl System {
         } = &key;
         let format: IDWriteTextFormat = unsafe {
             self.factory.CreateTextFormat(
-                family,
+                family.as_ptr(),
                 None::<&IDWriteFontCollection>,
                 i32::from(*weight),
                 if *italic {
@@ -163,7 +163,7 @@ impl System {
                 },
                 DWRITE_FONT_STRETCH_NORMAL,
                 f32::from_bits(*size),
-                windows_core::w!("en-us"),
+                windows_core::w!("en-us").0,
             )
         }
         .map_err(|error| format!("cannot create text format: {error:?}"))?;
@@ -214,7 +214,7 @@ impl System {
         let available = self.fonts.as_ref().is_some_and(|fonts| {
             let mut index = 0u32;
             let mut exists = BOOL(0);
-            let result = unsafe { fonts.FindFamilyName(name, &mut index, &mut exists) };
+            let result = unsafe { fonts.FindFamilyName(name.as_ptr(), &mut index, &mut exists) };
             result.is_ok() && exists.as_bool()
         });
         self.available.borrow_mut().insert(name.clone(), available);
@@ -439,7 +439,8 @@ impl Text {
         })?;
         let layout = unsafe {
             system.factory.CreateTextLayout(
-                utf16.as_ref(),
+                utf16.as_ptr(),
+                utf16.len() as u32,
                 &format,
                 max_width.max(1.0),
                 f32::INFINITY,
@@ -539,7 +540,7 @@ impl Text {
             };
             let family = system.resolve_family(&span.family);
             unsafe {
-                let _ = layout.SetFontFamilyName(&family, range);
+                let _ = layout.SetFontFamilyName(family.as_ptr(), range);
                 let _ = layout.SetFontSize(span.size, range);
                 let _ = layout.SetFontWeight(i32::from(span.weight), range);
                 let _ = layout.SetFontStyle(
@@ -782,36 +783,40 @@ impl IDWriteInlineObject_Impl for InlineAsset_Impl {
         _renderer: Ref<IDWriteTextRenderer>,
         _originx: f32,
         _originy: f32,
-        _issideways: BOOL,
-        _isrighttoleft: BOOL,
+        _issideways: windows_core::BOOL,
+        _isrighttoleft: windows_core::BOOL,
         _clientdrawingeffect: Ref<windows_core::IUnknown>,
-    ) -> windows_core::Result<()> {
-        Ok(())
+    ) -> windows_core::HRESULT {
+        windows_core::HRESULT(0)
     }
 
-    fn GetMetrics(&self) -> windows_core::Result<DWRITE_INLINE_OBJECT_METRICS> {
-        Ok(DWRITE_INLINE_OBJECT_METRICS {
-            width: self.width,
-            height: self.height,
-            baseline: self.baseline,
-            supportsSideways: false.into(),
-        })
+    fn GetMetrics(&self, metrics: *mut DWRITE_INLINE_OBJECT_METRICS) -> windows_core::HRESULT {
+        unsafe {
+            metrics.write(DWRITE_INLINE_OBJECT_METRICS {
+                width: self.width,
+                height: self.height,
+                baseline: self.baseline,
+                supportsSideways: false.into(),
+            });
+        }
+        windows_core::HRESULT(0)
     }
 
-    fn GetOverhangMetrics(&self) -> windows_core::Result<DWRITE_OVERHANG_METRICS> {
-        Ok(DWRITE_OVERHANG_METRICS::default())
+    fn GetOverhangMetrics(&self, overhangs: *mut DWRITE_OVERHANG_METRICS) -> windows_core::HRESULT {
+        unsafe { overhangs.write(DWRITE_OVERHANG_METRICS::default()) };
+        windows_core::HRESULT(0)
     }
 
     fn GetBreakConditions(
         &self,
         before: *mut DWRITE_BREAK_CONDITION,
         after: *mut DWRITE_BREAK_CONDITION,
-    ) -> windows_core::Result<()> {
+    ) -> windows_core::HRESULT {
         unsafe {
             before.write(self.break_before);
             after.write(self.break_after);
         }
-        Ok(())
+        windows_core::HRESULT(0)
     }
 }
 

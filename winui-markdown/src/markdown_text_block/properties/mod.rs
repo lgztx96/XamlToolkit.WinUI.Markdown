@@ -25,7 +25,7 @@ crate::xaml::declare_control_marker!(
 pub(crate) fn state_of(marker: &MARKDOWN_TEXT_BLOCK_MARKER) -> Rc<State> {
     // SAFETY: only `MarkdownTextBlock` implements the marker.
     let implementation: &MarkdownTextBlock = unsafe { marker.as_impl() };
-    Rc::clone(&implementation.state)
+    implementation.state.get()
 }
 
 /// The dependency-property owner: the control's own class.
@@ -53,11 +53,11 @@ macro_rules! interface_members {
                 &self,
                 handler: Ref<EventHandler<LinkClickedEventArgs>>,
             ) -> Result<i64> {
-                self.state.add_winrt_handler(handler)
+                self.state.get().add_winrt_handler(handler)
             }
 
             fn RemoveLinkClicked(&self, token: i64) -> Result<()> {
-                self.state.remove_winrt_handler(token);
+                self.state.get().remove_winrt_handler(token);
                 Ok(())
             }
         }
@@ -172,32 +172,32 @@ macro_rules! interface_members {
     };
     (@get $get:ident, $member:ident, string) => {
         fn $get(&self) -> Result<HSTRING> {
-            self.state.string(&$member)
+            self.state.get().string(&$member)
         }
     };
     (@set $set:ident, $member:ident, string) => {
         fn $set(&self, value: &HSTRING) -> Result<()> {
-            self.state.set_wide(&$member, value)
+            self.state.get().set_wide(&$member, value)
         }
     };
     (@get $get:ident, $member:ident, bool) => {
         fn $get(&self) -> Result<bool> {
-            self.state.boolean(&$member)
+            self.state.get().boolean(&$member)
         }
     };
     (@set $set:ident, $member:ident, bool) => {
         fn $set(&self, value: bool) -> Result<()> {
-            self.state.set_boolean(&$member, value)
+            self.state.get().set_boolean(&$member, value)
         }
     };
     (@get $get:ident, $member:ident, double) => {
         fn $get(&self) -> Result<f64> {
-            self.state.double(&$member)
+            self.state.get().double(&$member)
         }
     };
     (@set $set:ident, $member:ident, double) => {
         fn $set(&self, value: f64) -> Result<()> {
-            self.state.set_double(&$member, value)
+            self.state.get().set_double(&$member, value)
         }
     };
     (@get $get:ident, $member:ident, list_bullet) => {
@@ -214,54 +214,54 @@ macro_rules! interface_members {
     };
     (@get $get:ident, $member:ident, thickness) => {
         fn $get(&self) -> Result<Thickness> {
-            self.state.thickness(&$member)
+            self.state.get().thickness(&$member)
         }
     };
     (@set $set:ident, $member:ident, thickness) => {
         fn $set(&self, value: &Thickness) -> Result<()> {
-            self.state.set_thickness(&$member, *value)
+            self.state.get().set_thickness(&$member, *value)
         }
     };
     (@get $get:ident, $member:ident, corner_radius) => {
         fn $get(&self) -> Result<CornerRadius> {
-            self.state.corner_radius(&$member)
+            self.state.get().corner_radius(&$member)
         }
     };
     (@set $set:ident, $member:ident, corner_radius) => {
         fn $set(&self, value: &CornerRadius) -> Result<()> {
-            self.state.set_corner_radius(&$member, *value)
+            self.state.get().set_corner_radius(&$member, *value)
         }
     };
     (@get $get:ident, $member:ident, font_weight) => {
         fn $get(&self) -> Result<FontWeight> {
-            self.state.font_weight(&$member)
+            self.state.get().font_weight(&$member)
         }
     };
     (@set $set:ident, $member:ident, font_weight) => {
         fn $set(&self, value: &FontWeight) -> Result<()> {
-            self.state.set_font_weight(&$member, *value)
+            self.state.get().set_font_weight(&$member, *value)
         }
     };
     (@get $get:ident, $member:ident, brush) => {
         // A reference property: unset is null, matching the CLR `Brush` property.
         fn $get(&self) -> Result<Brush> {
-            self.state.brush(&$member)?.ok_or_else(Error::empty)
+            self.state.get().brush(&$member)?.ok_or_else(Error::empty)
         }
     };
     (@set $set:ident, $member:ident, brush) => {
         fn $set(&self, value: Ref<Brush>) -> Result<()> {
-            self.state.set_brush(&$member, value.cloned())
+            self.state.get().set_brush(&$member, value.cloned())
         }
     };
     (@get $get:ident, $member:ident, font_family) => {
         // A reference property: unset is null, matching the CLR `FontFamily` property.
         fn $get(&self) -> Result<FontFamily> {
-            self.state.font_family(&$member)?.ok_or_else(Error::empty)
+            self.state.get().font_family(&$member)?.ok_or_else(Error::empty)
         }
     };
     (@set $set:ident, $member:ident, font_family) => {
         fn $set(&self, value: Ref<FontFamily>) -> Result<()> {
-            self.state.set_font_family(&$member, value.cloned())
+            self.state.get().set_font_family(&$member, value.cloned())
         }
     };
     (@get $get:ident, $member:ident, interface) => {
@@ -270,22 +270,22 @@ macro_rules! interface_members {
         // zeroed out pointer untouched, so C#/WinRT and C++/WinRT observe null. Rust
         // callers must use `State::image_provider` instead.
         fn $get(&self) -> Result<IImageProvider> {
-            self.state.image_provider().ok_or_else(Error::empty)
+            self.state.get().image_provider().ok_or_else(Error::empty)
         }
     };
     (@set $set:ident, $member:ident, interface) => {
         fn $set(&self, value: Ref<IImageProvider>) -> Result<()> {
-            self.state.set_image_provider(value.cloned())
+            self.state.get().set_image_provider(value.cloned())
         }
     };
     (@get $get:ident, $member:ident, stretch) => {
         fn $get(&self) -> Result<Stretch> {
-            self.state.stretch(&$member)
+            self.state.get().stretch(&$member)
         }
     };
     (@set $set:ident, $member:ident, stretch) => {
         fn $set(&self, value: Stretch) -> Result<()> {
-            self.state.set_stretch(&$member, value)
+            self.state.get().set_stretch(&$member, value)
         }
     };
 
@@ -294,7 +294,7 @@ macro_rules! interface_members {
     (@accessor $member:ident, text, $setter:ident) => {
         /// Sets the markdown source (re-renders immediately).
         pub fn $setter(&self, value: &HSTRING) -> Result<()> {
-            self.state.set_wide(&$member, value)
+            self.state.get().set_wide(&$member, value)
         }
     };
 }

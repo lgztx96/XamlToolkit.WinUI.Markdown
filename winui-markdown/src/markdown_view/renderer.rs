@@ -241,7 +241,7 @@ impl ICompositorInterop {
             )
         }
         .ok()?;
-        unsafe { windows_core::imp::Type::from_abi(result) }
+        unsafe { windows_core::imp::from_abi(result) }
     }
 }
 
@@ -469,10 +469,12 @@ impl MathFontLoader {
         } else {
             DWRITE_FONT_FACE_TYPE_TRUETYPE
         };
+        let files = [Some(file)];
         let face = unsafe {
             self.factory.CreateFontFace(
                 face_type,
-                &[Some(file)],
+                1,
+                files.as_ptr(),
                 face_index,
                 DWRITE_FONT_SIMULATIONS_NONE,
             )
@@ -1119,7 +1121,9 @@ impl SurfaceRenderer {
         let prepared = if let Some(prepared) = self.math_assets.get(&key) {
             Rc::clone(prepared)
         } else {
-            let factory = unsafe { context.GetFactory().map_err(d2d_error)? };
+            let mut factory = None;
+            unsafe { context.GetFactory(&mut factory) };
+            let factory = factory.ok_or_else(|| d2d_error(Error::from(E_FAIL)))?;
             let prepared = Rc::new(self.prepare_math(&factory, math));
             if self.math_assets.len() >= 512 {
                 self.math_assets.clear();
@@ -2490,7 +2494,10 @@ mod tests {
         unsafe {
             staging.CopyFromBitmap(None, &target, None).ok().unwrap();
         }
-        let mapped = unsafe { staging.Map(D2D1_MAP_OPTIONS_READ) }.unwrap();
+        let mut mapped = D2D1_MAPPED_RECT::default();
+        unsafe { staging.Map(D2D1_MAP_OPTIONS_READ, &mut mapped) }
+            .ok()
+            .unwrap();
 
         let alpha_box = |left: u32, right: u32| {
             let mut bounds: Option<(u32, u32, u32, u32)> = None;

@@ -1,9 +1,10 @@
+use crate::local::UiWeak;
 use crate::state::{RenderEpoch, State};
 use crate::winrt::*;
 use resvg::{tiny_skia, usvg};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use windows_core::*;
 
 /// How an image is laid out: the size its Markdown syntax suggests, the theme's caps, and
@@ -63,11 +64,23 @@ impl ImageRequest {
 enum ImagePayload {
     /// The decoded bitmap bytes; `natural_size` is set for a rasterized SVG.
     Bitmap {
-        stream: IRandomAccessStream,
+        stream: AgileReference<IRandomAccessStream>,
         natural_size: Option<(f64, f64)>,
     },
     /// The fetch failed.
     Failed,
+}
+
+impl ImagePayload {
+    fn bitmap(stream: IRandomAccessStream, natural_size: Option<(f64, f64)>) -> Self {
+        match AgileReference::new(&stream) {
+            Ok(stream) => Self::Bitmap {
+                stream,
+                natural_size,
+            },
+            Err(_) => Self::Failed,
+        }
+    }
 }
 
 /// Starts the image load from the `Loaded` handler, on the UI thread.
@@ -104,6 +117,7 @@ fn spawn_fetch(image: &Image, request: &ImageRequest) {
     let Ok(weak_image) = image.downgrade() else {
         return;
     };
+    let weak_image = UiWeak::new(weak_image);
     let epoch = request.epoch.clone();
     let sizing = request.sizing;
     let uri = request.uri.clone();
@@ -114,9 +128,9 @@ fn spawn_fetch(image: &Image, request: &ImageRequest) {
         let Ok(queue) = dispatcher.cast::<IDispatcherQueue>() else {
             return Ok(());
         };
-        let payload = RefCell::new(Some(payload));
+        let payload = Mutex::new(Some(payload));
         let handler = DispatcherQueueHandler::new(move || {
-            let Some(payload) = payload.borrow_mut().take() else {
+            let Some(payload) = payload.lock().ok().and_then(|mut payload| payload.take()) else {
                 return;
             };
             // A completion from a replaced render is dropped: the image is detached and
@@ -149,22 +163,23 @@ fn spawn_provider(
     let Ok(weak_container) = container.downgrade() else {
         return;
     };
+    let weak_container = UiWeak::new(weak_container);
     let epoch = request.epoch.clone();
     let sizing = request.sizing;
     let max_width = effective_image_max(sizing.precedent_width, sizing.theme_max_width);
     let max_height = effective_image_max(sizing.precedent_height, sizing.theme_max_height);
     let _ = operation.when(move |result| {
         let payload = match result {
-            Ok(stream) => RefCell::new(Some(futures::executor::block_on(provider_payload(
+            Ok(stream) => Mutex::new(Some(futures::executor::block_on(provider_payload(
                 &stream, max_width, max_height,
             )))),
-            Err(_) => RefCell::new(Some(ImagePayload::Failed)),
+            Err(_) => Mutex::new(Some(ImagePayload::Failed)),
         };
         let Ok(queue) = dispatcher.cast::<IDispatcherQueue>() else {
             return;
         };
         let handler = DispatcherQueueHandler::new(move || {
-            let Some(payload) = payload.borrow_mut().take() else {
+            let Some(payload) = payload.lock().ok().and_then(|mut payload| payload.take()) else {
                 return;
             };
             if !epoch.is_current() {
@@ -193,10 +208,7 @@ async fn provider_payload(
         // Sniffing must never make an image that used to load fail: hand the untouched
         // stream to `BitmapImage` when it could not be read here.
         Err(_) => match stream.Seek(0) {
-            Ok(()) => ImagePayload::Bitmap {
-                stream: stream.clone(),
-                natural_size: None,
-            },
+            Ok(()) => ImagePayload::bitmap(stream.clone(), None),
             Err(_) => ImagePayload::Failed,
         },
     }
@@ -213,21 +225,18 @@ async fn provider_payload_inner(
     if is_svg(&prefix) {
         let bytes = read_stream(stream, MAX_PROVIDER_SVG_BYTES).await?;
         if let Ok(raster) = rasterize_svg_smooth(&bytes, max_width, max_height) {
-            return Ok(ImagePayload::Bitmap {
-                stream: stream_of(raster.png.as_slice())
+            return Ok(ImagePayload::bitmap(
+                stream_of(raster.png.as_slice())
                     .await?
                     .cast::<IRandomAccessStream>()?,
-                natural_size: Some((raster.intrinsic_width, raster.intrinsic_height)),
-            });
+                Some((raster.intrinsic_width, raster.intrinsic_height)),
+            ));
         }
     }
     // `read_stream` peeked through an independent input stream, but rewinding is cheap
     // insurance for providers whose streams share their position.
     stream.Seek(0)?;
-    Ok(ImagePayload::Bitmap {
-        stream: stream.clone(),
-        natural_size: None,
-    })
+    Ok(ImagePayload::bitmap(stream.clone(), None))
 }
 
 async fn fetch(uri: &Uri, max_width: f64, max_height: f64) -> ImagePayload {
@@ -243,6 +252,7 @@ fn apply_image_payload(image: &Image, payload: ImagePayload, sizing: &ImageSizin
             natural_size,
         } => {
             let _ = (|| -> Result<()> {
+                let stream = stream.resolve()?;
                 let bitmap = BitmapImage::new()?;
                 bitmap.cast::<IBitmapSource>()?.SetSource(&stream)?;
                 image.SetSource(&bitmap)?;
@@ -350,12 +360,12 @@ async fn fetch_payload(uri: &Uri, max_width: f64, max_height: f64) -> Result<Ima
         if is_svg(&bytes) {
             return Ok(svg_payload(&bytes, max_width, max_height).await);
         }
-        return Ok(ImagePayload::Bitmap {
-            stream: stream_of(bytes.as_slice())
+        return Ok(ImagePayload::bitmap(
+            stream_of(bytes.as_slice())
                 .await?
                 .cast::<IRandomAccessStream>()?,
-            natural_size: None,
-        });
+            None,
+        ));
     }
     let client = http_client()?;
     let response = client.GetAsync(uri)?.await?;
@@ -378,20 +388,20 @@ async fn fetch_payload(uri: &Uri, max_width: f64, max_height: f64) -> Result<Ima
         let bytes = read_buffer(&buffer)?;
         return Ok(svg_payload(&bytes, max_width, max_height).await);
     }
-    Ok(ImagePayload::Bitmap {
-        stream: stream_of(&buffer).await?.cast::<IRandomAccessStream>()?,
-        natural_size: None,
-    })
+    Ok(ImagePayload::bitmap(
+        stream_of(&buffer).await?.cast::<IRandomAccessStream>()?,
+        None,
+    ))
 }
 
 async fn svg_payload(svg: &[u8], max_width: f64, max_height: f64) -> ImagePayload {
     match rasterize_svg_smooth(svg, max_width, max_height) {
         Ok(rasterized) => match stream_of(rasterized.png.as_slice()).await {
             Ok(stream) => match stream.cast::<IRandomAccessStream>() {
-                Ok(stream) => ImagePayload::Bitmap {
+                Ok(stream) => ImagePayload::bitmap(
                     stream,
-                    natural_size: Some((rasterized.intrinsic_width, rasterized.intrinsic_height)),
-                },
+                    Some((rasterized.intrinsic_width, rasterized.intrinsic_height)),
+                ),
                 Err(_) => ImagePayload::Failed,
             },
             Err(_) => ImagePayload::Failed,
@@ -419,7 +429,21 @@ impl StreamSource for &IBuffer {
 pub(crate) async fn stream_of(source: impl StreamSource) -> Result<InMemoryRandomAccessStream> {
     let stream = InMemoryRandomAccessStream::new()?;
     let output = stream.GetOutputStreamAt(0)?;
-    let writer: IDataWriter = DataWriter::CreateDataWriter(&output)?.cast()?;
+    let factory: IDataWriterFactory =
+        windows_core::imp::load_factory::<DataWriter, IDataWriterFactory>()?;
+    let mut result = core::ptr::null_mut();
+    // SAFETY: `output` is a live output stream and the factory writes one owned
+    // `IDataWriter` into `result`.
+    let writer: DataWriter = unsafe {
+        (windows_core::Interface::vtable(&factory).CreateDataWriter)(
+            windows_core::Interface::as_raw(&factory),
+            windows_core::Interface::as_raw(&output),
+            &mut result,
+        )
+        .ok()?;
+        windows_core::imp::from_abi(result)?
+    };
+    let writer: IDataWriter = writer.cast()?;
     source.write_to(&writer)?;
     let store: windows_future::IAsyncOperation<u32> = writer.StoreAsync()?.cast()?;
     store.await?;

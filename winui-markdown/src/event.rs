@@ -1,7 +1,7 @@
 use crate::state::State;
 use crate::winrt::*;
-use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_core::*;
 
 crate::xaml::declare_control_marker!(
@@ -15,14 +15,14 @@ crate::xaml::declare_control_marker!(
 #[implement(LINK_CLICKED_EVENT_ARGS_MARKER, ILinkClickedEventArgs)]
 pub(crate) struct LinkClickedEventArgs {
     uri: Option<Uri>,
-    handled: Cell<bool>,
+    handled: AtomicBool,
 }
 
 impl LinkClickedEventArgs {
     pub(crate) fn new(uri: Option<Uri>) -> Self {
         Self {
             uri,
-            handled: Cell::new(false),
+            handled: AtomicBool::new(false),
         }
     }
 }
@@ -35,11 +35,11 @@ impl ILinkClickedEventArgs_Impl for LinkClickedEventArgs_Impl {
     }
 
     fn Handled(&self) -> Result<bool> {
-        Ok(self.handled.get())
+        Ok(self.handled.load(Ordering::Acquire))
     }
 
     fn SetHandled(&self, value: bool) -> Result<()> {
-        self.handled.set(value);
+        self.handled.store(value, Ordering::Release);
         Ok(())
     }
 }

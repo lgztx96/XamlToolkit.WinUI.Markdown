@@ -1,4 +1,5 @@
 use super::*;
+use crate::local::Local;
 use std::cell::RefCell;
 
 crate::xaml::declare_control_marker!(
@@ -9,15 +10,21 @@ crate::xaml::declare_control_marker!(
     0xb7f1c3d9_4e2a_4f18_9c6d_3a5e8b1d7f20
 );
 
+/// The layout results Measure hands to Arrange; UI-thread state, like the panel itself.
+#[derive(Default)]
+struct TableLayout {
+    column_widths: RefCell<Vec<f64>>,
+    row_heights: RefCell<Vec<f64>>,
+}
+
 /// The table's outer object: a `Panel`-derived class whose Measure/Arrange position the
 /// border strips and cells.
-#[implement(MD_TABLE_MARKER, IFrameworkElementOverrides)]
+#[implement(MD_TABLE_MARKER, IFrameworkElementOverrides, Compose = true)]
 pub(crate) struct TableElementPanel {
     column_count: i32,
     row_count: i32,
     border_thickness: f64,
-    column_widths: RefCell<Vec<f64>>,
-    row_heights: RefCell<Vec<f64>>,
+    layout: Local<TableLayout>,
 }
 
 impl TableElementPanel {
@@ -26,8 +33,7 @@ impl TableElementPanel {
             column_count,
             row_count,
             border_thickness,
-            column_widths: RefCell::new(Vec::new()),
-            row_heights: RefCell::new(Vec::new()),
+            layout: Local::new(TableLayout::default()),
         }
     }
 }
@@ -55,109 +61,116 @@ fn panel_children(panel: &Panel) -> Result<UIElementCollection> {
 }
 
 fn column_of(element: &FrameworkElement) -> i32 {
-    Grid::GetColumn(element.to_ref()).unwrap_or(0)
+    grid_get_column(element).unwrap_or(0)
 }
 
 fn row_of(element: &FrameworkElement) -> i32 {
-    Grid::GetRow(element.to_ref()).unwrap_or(0)
+    grid_get_row(element).unwrap_or(0)
 }
 
 impl IFrameworkElementOverrides_Impl for TableElementPanel_Impl {
     fn MeasureOverride(&self, available_size: &Size) -> Result<Size> {
-        // This runs on the object XAML sees (the composed panel); the children are read
-        // through its `IPanel`.
-        let panel: Panel = windows_core::IUnknownImpl::to_object(self).cast()?;
+        self.layout.try_with(|layout| {
+            // This runs on the object XAML sees (the composed panel); the children are read
+            // through its `IPanel`.
+            let panel: Panel = windows_core::IUnknownImpl::to_object(self).cast()?;
 
-        // Measure the width of each column, with no horizontal width restrictions.
-        let mut natural_column_widths = vec![0.0f64; self.column_count as usize];
-        for child in self.content_children(&panel)? {
-            let column_index = column_of(&child).max(0) as usize;
-            if column_index >= natural_column_widths.len() {
-                continue;
-            }
-            let ui = child.cast::<IUIElement>()?;
-            ui.Measure(Size {
-                width: f32::INFINITY,
-                height: f32::INFINITY,
-            })?;
-            let desired = ui.DesiredSize()?;
-            // Header cells render bold, but this RichTextBlock configuration reports the
-            // regular advance from `DesiredSize`; reserve the weight's extra advance so the
-            // last glyph does not wrap. The proportional slack also tracks larger fonts.
-            let header_slack = if row_of(&child) == 0 {
-                desired.width as f64 * 0.12
-            } else {
-                0.0
-            };
-            natural_column_widths[column_index] =
-                natural_column_widths[column_index].max(desired.width.ceil() as f64 + header_slack);
-        }
-
-        let mut remaining_content_width =
-            available_size.width as f64 - (self.column_count + 1) as f64 * self.border_thickness;
-        let mut column_widths = vec![0.0f64; self.column_count as usize];
-        let mut assigned = vec![false; self.column_count as usize];
-        let mut remaining_column_count = self.column_count;
-        while remaining_column_count > 0 {
-            let fair_width = (remaining_content_width / remaining_column_count as f64).max(0.0);
-            let mut recalculation_needed = false;
-            for index in 0..self.column_count as usize {
-                if !assigned[index] && natural_column_widths[index] < fair_width {
-                    column_widths[index] = natural_column_widths[index];
-                    assigned[index] = true;
-                    remaining_column_count -= 1;
-                    remaining_content_width -= column_widths[index];
-                    recalculation_needed = true;
+            // Measure the width of each column, with no horizontal width restrictions.
+            let mut natural_column_widths = vec![0.0f64; self.column_count as usize];
+            for child in self.content_children(&panel)? {
+                let column_index = column_of(&child).max(0) as usize;
+                if column_index >= natural_column_widths.len() {
+                    continue;
                 }
+                let ui = child.cast::<IUIElement>()?;
+                ui.Measure(Size {
+                    width: f32::INFINITY,
+                    height: f32::INFINITY,
+                })?;
+                let desired = ui.DesiredSize()?;
+                // Header cells render bold, but this RichTextBlock configuration reports the
+                // regular advance from `DesiredSize`; reserve the weight's extra advance so
+                // the last glyph does not wrap. The proportional slack also tracks larger
+                // fonts.
+                let header_slack = if row_of(&child) == 0 {
+                    desired.width as f64 * 0.12
+                } else {
+                    0.0
+                };
+                natural_column_widths[column_index] = natural_column_widths[column_index]
+                    .max(desired.width.ceil() as f64 + header_slack);
             }
-            if !recalculation_needed {
-                for (index, width) in column_widths.iter_mut().enumerate() {
-                    if !assigned[index] {
-                        *width = fair_width;
+
+            let mut remaining_content_width = available_size.width as f64
+                - (self.column_count + 1) as f64 * self.border_thickness;
+            let mut column_widths = vec![0.0f64; self.column_count as usize];
+            let mut assigned = vec![false; self.column_count as usize];
+            let mut remaining_column_count = self.column_count;
+            while remaining_column_count > 0 {
+                let fair_width = (remaining_content_width / remaining_column_count as f64).max(0.0);
+                let mut recalculation_needed = false;
+                for index in 0..self.column_count as usize {
+                    if !assigned[index] && natural_column_widths[index] < fair_width {
+                        column_widths[index] = natural_column_widths[index];
+                        assigned[index] = true;
+                        remaining_column_count -= 1;
+                        remaining_content_width -= column_widths[index];
+                        recalculation_needed = true;
                     }
                 }
-                break;
+                if !recalculation_needed {
+                    for (index, width) in column_widths.iter_mut().enumerate() {
+                        if !assigned[index] {
+                            *width = fair_width;
+                        }
+                    }
+                    break;
+                }
             }
-        }
 
-        // Now measure row heights.
-        let mut row_heights = vec![0.0f64; self.row_count as usize];
-        for child in self.content_children(&panel)? {
-            let column_index = column_of(&child).max(0) as usize;
-            let row_index = row_of(&child).max(0) as usize;
-            if column_index >= column_widths.len() || row_index >= row_heights.len() {
-                continue;
+            // Now measure row heights.
+            let mut row_heights = vec![0.0f64; self.row_count as usize];
+            for child in self.content_children(&panel)? {
+                let column_index = column_of(&child).max(0) as usize;
+                let row_index = row_of(&child).max(0) as usize;
+                if column_index >= column_widths.len() || row_index >= row_heights.len() {
+                    continue;
+                }
+                let ui = child.cast::<IUIElement>()?;
+                ui.Measure(Size {
+                    width: column_widths[column_index] as f32,
+                    height: f32::INFINITY,
+                })?;
+                row_heights[row_index] =
+                    row_heights[row_index].max(ui.DesiredSize()?.height as f64);
             }
-            let ui = child.cast::<IUIElement>()?;
-            ui.Measure(Size {
-                width: column_widths[column_index] as f32,
-                height: f32::INFINITY,
-            })?;
-            row_heights[row_index] = row_heights[row_index].max(ui.DesiredSize()?.height as f64);
-        }
 
-        let width = column_widths.iter().sum::<f64>()
-            + self.border_thickness * (self.column_count + 1) as f64;
-        let height =
-            row_heights.iter().sum::<f64>() + self.border_thickness * (self.row_count + 1) as f64;
-        *self.column_widths.borrow_mut() = column_widths;
-        *self.row_heights.borrow_mut() = row_heights;
-        Ok(Size {
-            width: width as f32,
-            height: height as f32,
-        })
+            let width = column_widths.iter().sum::<f64>()
+                + self.border_thickness * (self.column_count + 1) as f64;
+            let height = row_heights.iter().sum::<f64>()
+                + self.border_thickness * (self.row_count + 1) as f64;
+            *layout.column_widths.borrow_mut() = column_widths;
+            *layout.row_heights.borrow_mut() = row_heights;
+            Ok(Size {
+                width: width as f32,
+                height: height as f32,
+            })
+        })?
     }
 
     fn ArrangeOverride(&self, final_size: &Size) -> Result<Size> {
-        if self.column_widths.borrow().is_empty() || self.row_heights.borrow().is_empty() {
-            return Err(Error::new(
-                E_FAIL,
-                "the table has to be measured before it is arranged",
-            ));
-        }
-
-        let column_widths = self.column_widths.borrow().clone();
-        let row_heights = self.row_heights.borrow().clone();
+        let (column_widths, row_heights) = self.layout.try_with(|layout| {
+            if layout.column_widths.borrow().is_empty() || layout.row_heights.borrow().is_empty() {
+                return Err(Error::new(
+                    E_FAIL,
+                    "the table has to be measured before it is arranged",
+                ));
+            }
+            Ok((
+                layout.column_widths.borrow().clone(),
+                layout.row_heights.borrow().clone(),
+            ))
+        })??;
         let panel: Panel = windows_core::IUnknownImpl::to_object(self).cast()?;
         let children = panel.cast::<IPanel>()?.Children()?;
 
@@ -288,7 +301,7 @@ pub(crate) fn compose_panel<T: Compose>(implementation: T) -> Result<IInspectabl
         .ok()?;
         // `CreateInstance` returns an owning reference to the inner object; dropping it
         // here balances that reference (as the generated `Control::compose` does).
-        let _inner: IInspectable = windows_core::imp::Type::from_abi(inner)?;
+        let _inner: IInspectable = windows_core::imp::from_abi(inner)?;
     }
     Ok(outer)
 }

@@ -1,9 +1,10 @@
 //! XAML elements and the interface-cast and raster-image helpers.
 
+use crate::local::{UiWeak, handler as local_handler};
 use crate::state::{RenderEpoch, State};
 use crate::winrt::*;
-use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Mutex;
 use windows_core::*;
 
 mod code_block;
@@ -185,11 +186,13 @@ pub(crate) fn on_loaded(
     handler: impl Fn(IInspectable) + 'static,
 ) -> Result<EventRevoker> {
     let element = element.cast::<IFrameworkElement>()?;
-    element.Loaded(move |sender, _args| {
-        if let Some(sender) = sender.as_ref() {
-            handler(sender.clone());
-        }
-    })
+    element.Loaded(local_handler(
+        move |sender: Ref<IInspectable>, _: Ref<RoutedEventArgs>| {
+            if let Some(sender) = sender.as_ref() {
+                handler(sender.clone());
+            }
+        },
+    ))
 }
 
 pub(crate) fn set_foreground(element: &impl Interface, brush: Option<&Brush>) -> Result<()> {
@@ -280,7 +283,7 @@ fn spawn_image_render<F>(
     // Both are read on the UI thread: the dispatcher for the hand-back, the epoch and the
     // weak image to decide on the UI thread whether the fill may still touch XAML.
     let dispatcher = DispatcherQueue::GetForCurrentThread().ok();
-    let weak_image = image.downgrade().ok();
+    let weak_image = image.downgrade().ok().map(UiWeak::new);
     let epoch = RenderEpoch::now(state);
     let (Some(dispatcher), Some(weak_image)) = (dispatcher, weak_image) else {
         return;
@@ -305,9 +308,13 @@ fn spawn_image_render<F>(
 
         // The handler is an `Fn` (WinRT delegates are), so the payload is taken out of
         // the slot on the one call it gets - the same shape as the image loader's.
-        let payload = RefCell::new(Some((output, stream)));
+        let Ok(stream) = AgileReference::new(&stream) else {
+            return Ok(());
+        };
+        let payload = Mutex::new(Some((output, stream)));
         let handler = DispatcherQueueHandler::new(move || {
-            let Some((output, stream)) = payload.borrow_mut().take() else {
+            let Some((output, stream)) = payload.lock().ok().and_then(|mut payload| payload.take())
+            else {
                 return;
             };
             // A late completion must not touch XAML: a detached element dropped its image,
@@ -318,6 +325,9 @@ fn spawn_image_render<F>(
                 return;
             };
             let Some(image) = weak_image.upgrade() else {
+                return;
+            };
+            let Ok(stream) = stream.resolve() else {
                 return;
             };
             if apply_png(&image, &stream, output.width, output.height).is_ok() {

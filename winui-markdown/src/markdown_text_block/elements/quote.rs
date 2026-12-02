@@ -34,7 +34,7 @@ impl Quote {
             element.SetWidth(bar_width)?;
             bar.cast::<IPanel>()?
                 .SetBackground(state.quote_border_brush().as_ref())?;
-            Grid::SetColumn(&bar, 0)?;
+            grid_set_column(&bar.cast::<FrameworkElement>()?, 0)?;
             element.SetVerticalAlignment(VerticalAlignment::Stretch)?;
             element.SetMargin(state.quote_bar_margin())?;
             let grid_panel = grid.cast::<IPanel>()?;
@@ -53,7 +53,7 @@ impl Quote {
                 flow_document.rich_text_block.SetForeground(&brush)?;
             }
 
-            Grid::SetColumn(&right_grid, 1)?;
+            grid_set_column(&right_grid.cast::<FrameworkElement>()?, 1)?;
             grid_panel.Children()?.Append(&right_grid)?;
             let element = grid.cast::<IFrameworkElement>()?;
             element.SetMargin(state.quote_margin())?;

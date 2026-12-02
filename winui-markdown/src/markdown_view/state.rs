@@ -9,6 +9,7 @@ use super::renderer::SurfaceRenderer;
 use super::selection::{self, SelectionState};
 use super::theme::Palette;
 use crate::delegate_bindings::Windows::Foundation::EventHandler as CallableEventHandler;
+use crate::local::UiWeak;
 use crate::winrt::*;
 use crate::xaml::{PropertyMember, value};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -38,6 +39,8 @@ pub(crate) enum DocumentKey {
 
 pub struct ViewState {
     object: OnceCell<Weak<IInspectable>>,
+    /// The inner non-delegating object the overrides forward to.
+    pub(crate) base: OnceCell<IInspectable>,
     pub(crate) scroll_viewer: RefCell<Option<ScrollViewer>>,
     pub(crate) surface_host: RefCell<Option<Grid>>,
     pub(crate) content_sizer: RefCell<Option<Grid>>,
@@ -138,6 +141,7 @@ impl ViewState {
     pub fn new() -> Rc<Self> {
         Rc::new(Self {
             object: OnceCell::new(),
+            base: OnceCell::new(),
             scroll_viewer: RefCell::new(None),
             surface_host: RefCell::new(None),
             content_sizer: RefCell::new(None),
@@ -523,7 +527,7 @@ impl ViewState {
             self.dirty.set(false);
             return false;
         };
-        let handler = DispatcherQueueHandler::new(move || {
+        let handler = DispatcherQueueHandler::new(crate::local::task(move || {
             if let Some(marker) = weak.upgrade() {
                 let state = properties::state_of(&marker);
                 if !state.dirty.replace(false) {
@@ -531,7 +535,7 @@ impl ViewState {
                 }
                 super::control::render_now(&state);
             }
-        });
+        }));
         if !queue
             .TryEnqueueWithPriority(DispatcherQueuePriority::Low, &handler)
             .is_ok_and(|queued| queued)
@@ -615,7 +619,7 @@ impl ViewState {
         let timer = queue.CreateTimer()?;
         timer.SetInterval(windows_time::TimeSpan::from_millis(60))?;
         timer.SetIsRepeating(false)?;
-        let weak = self.marker()?.downgrade()?;
+        let weak = UiWeak::new(self.marker()?.downgrade()?);
         let revoker = timer.Tick(move |_, _| {
             if let Some(marker) = weak.upgrade() {
                 super::control::on_resize_settled(&properties::state_of(&marker));
@@ -998,7 +1002,7 @@ impl ViewState {
             STREAM_TEXT_TIMER_TICK_MS,
         ))?;
         timer.SetIsRepeating(true)?;
-        let weak = self.marker()?.downgrade()?;
+        let weak = UiWeak::new(self.marker()?.downgrade()?);
         let revoker = timer.Tick(move |_, _| {
             if let Some(marker) = weak.upgrade() {
                 let state = properties::state_of(&marker);

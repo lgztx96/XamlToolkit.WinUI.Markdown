@@ -2,6 +2,7 @@
 //! property change callbacks, and the template wiring.
 
 use crate::elements::FlowDocument;
+use crate::local::{Local, handler as local_handler, task as local_task};
 use crate::properties::{
     self, MARKDOWN_TEXT_BLOCK_MARKER, MARKDOWN_TEXT_BLOCK_MARKER_Impl, state_of,
 };
@@ -23,10 +24,11 @@ const MARKDOWN_CONTAINER: &str = "PART_MarkdownContainer";
 #[implement(
     MARKDOWN_TEXT_BLOCK_MARKER,
     IMarkdownTextBlock,
-    IFrameworkElementOverrides
+    IFrameworkElementOverrides,
+    Compose = true
 )]
 pub struct MarkdownTextBlock {
-    pub(crate) state: Rc<State>,
+    pub(crate) state: Local<Rc<State>>,
 }
 
 impl MARKDOWN_TEXT_BLOCK_MARKER_Impl for MarkdownTextBlock_Impl {}
@@ -43,12 +45,14 @@ pub(crate) fn activate() -> Result<IInspectable> {
     // Properties must be registered before anything can look them up.
     properties::ensure_properties()?;
     let control = MarkdownTextBlock {
-        state: State::new(),
+        state: Local::new(State::new()),
     };
-    let outer = crate::xaml::compose_control(control, properties::CLASS_NAME)?;
+    let state_id = control.state.id();
+    let (outer, base) = crate::xaml::compose_control(control, properties::CLASS_NAME)?;
 
     let marker: MARKDOWN_TEXT_BLOCK_MARKER = outer.cast()?;
     let state = state_of(&marker);
+    let _ = state.base.set(base);
     if state.object.set(outer.downgrade()?).is_err() {
         return Err(Error::new(E_FAIL, "the control object is already attached"));
     }
@@ -60,11 +64,11 @@ pub(crate) fn activate() -> Result<IInspectable> {
     let size_changed = document
         .rich_text_block
         .cast::<IFrameworkElement>()?
-        .SizeChanged(move |_, _| {
+        .SizeChanged(local_handler(move |_, _: Ref<SizeChangedEventArgs>| {
             if let Some(marker) = weak.upgrade() {
                 state_of(&marker).fit_scalable_images();
             }
-        })?;
+        }))?;
     let _ = state.document_size_revoker.set(size_changed);
     if state.document.set(document).is_err() {
         return Err(Error::new(E_FAIL, "the document is already attached"));
@@ -76,20 +80,22 @@ pub(crate) fn activate() -> Result<IInspectable> {
     // No revoker is stored: it would strongly reference the control. The sender is the
     // control, so no weak capture is needed either.
     let framework: IFrameworkElement = outer.cast()?;
-    let theme = framework.ActualThemeChanged(move |sender, _args| {
-        if let Some(state) = sender.as_ref().and_then(try_state_of) {
-            queue_theme_rerender(&state);
-        }
-    })?;
+    let theme = framework.ActualThemeChanged(local_handler(
+        move |sender: Ref<FrameworkElement>, _args: Ref<IInspectable>| {
+            if let Some(state) = sender.as_ref().and_then(try_state_of) {
+                queue_theme_rerender(&state);
+            }
+        },
+    ))?;
     let _ = theme.into_token();
 
-    crate::etw::object_created(properties::CLASS_NAME, Rc::as_ptr(&state) as usize);
+    crate::etw::object_created(properties::CLASS_NAME, state_id as usize);
     Ok(outer)
 }
 
 impl Drop for MarkdownTextBlock {
     fn drop(&mut self) {
-        crate::etw::object_destroyed(properties::CLASS_NAME, Rc::as_ptr(&self.state) as usize);
+        crate::etw::object_destroyed(properties::CLASS_NAME, self.state.id() as usize);
     }
 }
 
@@ -168,13 +174,13 @@ fn queue_theme_rerender(state: &Rc<State>) {
         state.theme_change_queued.set(false);
         return;
     };
-    let handler = DispatcherQueueHandler::new(move || {
+    let handler = DispatcherQueueHandler::new(local_task(move || {
         if let Some(marker) = weak.upgrade() {
             let state = state_of(&marker);
             state.theme_change_queued.set(false);
             apply_text(&state);
         }
-    });
+    }));
     if queue.TryEnqueue(&handler).is_err() {
         state.theme_change_queued.set(false);
     }
@@ -216,18 +222,18 @@ fn build(state: &Rc<State>) {
 }
 
 impl IFrameworkElementOverrides_Impl for MarkdownTextBlock_Impl {
-    /// The base is reached through the `ComposeBase` slot (the inner non-delegating
-    /// object); a QI through the outer object would delegate back to this override.
+    /// The base is the inner non-delegating object stored with the state; a QI through the
+    /// outer object would delegate back to this override.
     fn OnApplyTemplate(&self) -> Result<()> {
-        if let Some(inner) = self.base.as_option() {
+        if let Some(inner) = self.state.get().base.get() {
             let base: IFrameworkElementOverrides = inner.cast()?;
             base.OnApplyTemplate()?;
         }
-        on_apply_template(&self.state)
+        on_apply_template(&self.state.get())
     }
 
     fn MeasureOverride(&self, available_size: &Size) -> Result<Size> {
-        match self.base.as_option().as_ref() {
+        match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IFrameworkElementOverrides>()?
                 .MeasureOverride(*available_size),
@@ -236,7 +242,7 @@ impl IFrameworkElementOverrides_Impl for MarkdownTextBlock_Impl {
     }
 
     fn ArrangeOverride(&self, final_size: &Size) -> Result<Size> {
-        match self.base.as_option().as_ref() {
+        match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IFrameworkElementOverrides>()?
                 .ArrangeOverride(*final_size),
@@ -245,7 +251,7 @@ impl IFrameworkElementOverrides_Impl for MarkdownTextBlock_Impl {
     }
 
     fn GoToElementStateCore(&self, state_name: &HSTRING, use_transitions: bool) -> Result<bool> {
-        match self.base.as_option().as_ref() {
+        match self.state.get().base.get() {
             Some(inner) => inner
                 .cast::<IFrameworkElementOverrides>()?
                 .GoToElementStateCore(&state_name.to_string_lossy(), use_transitions),
