@@ -150,6 +150,8 @@ fn abi_type_extra(ty: &metadata::Type, extra: usize) -> String {
         // Structs and enums are values.
         Type::ValueName(tn) => format!("{}{}", type_name(tn), stars(extra)),
         Type::PtrMut(inner, depth) => abi_type_extra(inner, depth + extra),
+        Type::Ptr64(inner, _) => abi_type_extra(inner, 1 + extra),
+        Type::FnPtr(_) => panic!("function pointer types are not supported by the WinRT ABI"),
         Type::PtrConst(inner, depth) => {
             format!("{}{}", type_argument(inner), "&".repeat(depth + extra))
         }
@@ -193,6 +195,8 @@ fn type_argument(ty: &metadata::Type) -> String {
         Type::PtrMut(inner, depth) => {
             format!("{}{}", type_argument(inner), "*".repeat(*depth))
         }
+        Type::Ptr64(inner, _) => format!("{}*", type_argument(inner)),
+        Type::FnPtr(_) => panic!("function pointer types are not supported in generic arguments"),
         Type::PtrConst(inner, depth) => {
             format!("{}{}", type_argument(inner), "&".repeat(*depth))
         }

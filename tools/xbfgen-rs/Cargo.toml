@@ -17,4 +17,4 @@ clap = { version = "4", features = ["derive"] }
 # Must match what the rest of the build graph resolves (rust-embed-utils pulls 0.11), or both
 # sha2/digest majors end up compiled into the build script.
 sha2 = "0.11"
-windows-metadata = "0.100.0"
+windows-metadata = "0.101.1"

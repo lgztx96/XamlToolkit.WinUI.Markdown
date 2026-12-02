@@ -25,6 +25,7 @@ pub struct File {
     AssemblyRef: HashMap<String, AssemblyRef>,
     ModuleRef: HashMap<String, ModuleRef>,
     MemberRef: HashMap<rec::MemberRef, MemberRef>,
+    member_ref_signatures: Vec<Signature>,
 
     // Sorted staging keeps deferred tables reproducible.
     Constant: BTreeMap<HasConstant, rec::Constant>,
@@ -177,7 +178,7 @@ impl File {
             let assembly_name = self
                 .reference
                 .as_ref()
-                .and_then(|r| r.assembly_name(namespace, name))
+                .and_then(|r| r.assembly_name(namespace, trim_tick(name)))
                 .map(str::to_string);
 
             let scope = if let Some(assembly_name) = assembly_name {
@@ -205,10 +206,7 @@ impl File {
 
     pub fn TypeSpec(&mut self, namespace: &str, name: &str, generics: &[Type]) -> TypeSpec {
         debug_assert!(!generics.is_empty());
-        // Avoid doubling an existing generic arity suffix read from a winmd.
-        let base = name.split_once('`').map_or(name, |(base, _)| base);
-        let name = format!("{base}`{}", generics.len());
-        let type_ref = self.TypeRef(namespace, &name);
+        let type_ref = self.GenericTypeRef(namespace, name, generics.len());
 
         let mut buffer = vec![];
         buffer.push(ELEMENT_TYPE_GENERICINST);
@@ -231,6 +229,15 @@ impl File {
         }));
         self.TypeSpec.insert(signature, pos);
         pos
+    }
+
+    fn GenericTypeRef(&mut self, namespace: &str, name: &str, arity: usize) -> TypeRef {
+        assert!(
+            !name.contains('/'),
+            "nested generic types are not supported"
+        );
+        let base = name.split_once('`').map_or(name, |(base, _)| base);
+        self.TypeRef(namespace, &format!("{base}`{arity}"))
     }
 
     pub fn Field(&mut self, name: &str, ty: &Type, flags: FieldAttributes) -> Field {
@@ -268,11 +275,10 @@ impl File {
         signature: &Signature,
         parent: MemberRefParent,
     ) -> MemberRef {
-        let signature = self.MethodDefSig(signature);
-
+        let encoded_signature = self.MethodDefSig(signature);
         let record = rec::MemberRef {
             Name: self.strings.insert(name),
-            Signature: signature,
+            Signature: encoded_signature,
             Parent: parent,
         };
 
@@ -281,6 +287,7 @@ impl File {
         }
 
         let pos = MemberRef(self.records.MemberRef.push_pos(record));
+        self.member_ref_signatures.push(signature.clone());
         self.MemberRef.insert(record, pos);
         pos
     }
@@ -319,13 +326,7 @@ impl File {
         let Type::ClassName(ty) = ty else {
             panic!("invalid event type");
         };
-        // A generic handler is an instantiated delegate: the Event row must carry the
-        // TypeSpec, not the bare generic type name (midlrt does the same).
-        let event_type = if ty.generics.is_empty() {
-            TypeDefOrRef::TypeRef(self.TypeRef(&ty.namespace, &ty.name))
-        } else {
-            TypeDefOrRef::TypeSpec(self.TypeSpec(&ty.namespace, &ty.name, &ty.generics))
-        };
+        let event_type = self.ClassTypeDefOrRef(ty);
 
         Event(self.records.Event.push_pos(rec::Event {
             Flags: 0,
@@ -436,20 +437,27 @@ impl File {
             panic!("invalid interface type");
         };
 
-        let interface = if interface.generics.is_empty() {
-            TypeDefOrRef::TypeRef(self.TypeRef(&interface.namespace, &interface.name))
-        } else {
-            TypeDefOrRef::TypeSpec(self.TypeSpec(
-                &interface.namespace,
-                &interface.name,
-                &interface.generics,
-            ))
-        };
+        let interface = self.ClassTypeDefOrRef(interface);
 
         InterfaceImpl(self.records.InterfaceImpl.push_pos(rec::InterfaceImpl {
             Class: class,
             Interface: interface,
         }))
+    }
+
+    fn IsConst(&mut self, buffer: &mut Vec<u8>) {
+        buffer.write_compressed(ELEMENT_TYPE_CMOD_REQD as usize);
+        let pos = self.TypeRef("System.Runtime.CompilerServices", "IsConst");
+        buffer.write_compressed(TypeDefOrRef::TypeRef(pos).encode() as usize);
+    }
+
+    /// Encodes a class or interface reference, using a `TypeSpec` for generic instances.
+    fn ClassTypeDefOrRef(&mut self, ty: &TypeName) -> TypeDefOrRef {
+        if ty.generics.is_empty() {
+            TypeDefOrRef::TypeRef(self.TypeRef(&ty.namespace, &ty.name))
+        } else {
+            TypeDefOrRef::TypeSpec(self.TypeSpec(&ty.namespace, &ty.name, &ty.generics))
+        }
     }
 
     /// Encodes the `Type` into the buffer, adding any required `TypeRef` rows to the file.
@@ -472,6 +480,10 @@ impl File {
             Type::USize => buffer.push(ELEMENT_TYPE_U),
             Type::String => buffer.push(ELEMENT_TYPE_STRING),
             Type::Object => buffer.push(ELEMENT_TYPE_OBJECT),
+            Type::FnPtr(signature) => {
+                buffer.push(ELEMENT_TYPE_FNPTR);
+                self.Signature(signature, buffer);
+            }
 
             Type::Array(ty) => {
                 buffer.push(ELEMENT_TYPE_SZARRAY);
@@ -484,31 +496,59 @@ impl File {
             }
 
             Type::RefConst(ty) => {
-                buffer.write_compressed(ELEMENT_TYPE_CMOD_REQD as usize);
-                let pos = self.TypeRef("System.Runtime.CompilerServices", "IsConst");
-                buffer.write_compressed(TypeDefOrRef::TypeRef(pos).encode() as usize);
+                self.IsConst(buffer);
                 buffer.push(ELEMENT_TYPE_BYREF);
                 self.Type(ty, buffer);
             }
 
-            Type::PtrMut(ty, pointers) => {
-                for _ in 0..*pointers {
-                    buffer.write_compressed(ELEMENT_TYPE_PTR as usize);
+            Type::PtrMut(..) | Type::PtrConst(..) | Type::Ptr64(..) => {
+                let mut inner = ty;
+                let mut pointers = Vec::new();
+                loop {
+                    match inner {
+                        Type::PtrMut(next, count) | Type::PtrConst(next, count) => {
+                            pointers.extend(std::iter::repeat_n(
+                                (matches!(inner, Type::PtrConst(..)), false),
+                                *count,
+                            ));
+                            inner = next;
+                        }
+                        Type::Ptr64(next, constant) => {
+                            pointers.push((*constant, true));
+                            inner = next;
+                        }
+                        _ => break,
+                    }
+                }
+                let constant = pointers[0].0;
+                let mixed = pointers
+                    .iter()
+                    .any(|(value, fixed)| *fixed || *value != constant);
+                if mixed {
+                    // ECMA-335 II.23.2.12 permits modifiers after each PTR.
+                    for (constant, fixed) in pointers {
+                        buffer.push(ELEMENT_TYPE_PTR);
+                        if fixed {
+                            buffer.push(ELEMENT_TYPE_CMOD_REQD);
+                            let pos =
+                                self.TypeRef("Windows.Win32.Metadata", "NativePointer64Attribute");
+                            buffer.write_compressed(TypeDefOrRef::TypeRef(pos).encode() as usize);
+                        }
+                        if constant {
+                            self.IsConst(buffer);
+                        }
+                    }
+                } else {
+                    // Homogeneous runs keep the leading-modifier encoding.
+                    if constant {
+                        self.IsConst(buffer);
+                    }
+                    for _ in pointers {
+                        buffer.push(ELEMENT_TYPE_PTR);
+                    }
                 }
 
-                self.Type(ty, buffer);
-            }
-
-            Type::PtrConst(ty, pointers) => {
-                buffer.write_compressed(ELEMENT_TYPE_CMOD_REQD as usize);
-                let pos = self.TypeRef("System.Runtime.CompilerServices", "IsConst");
-                buffer.write_compressed(TypeDefOrRef::TypeRef(pos).encode() as usize);
-
-                for _ in 0..*pointers {
-                    buffer.write_compressed(ELEMENT_TYPE_PTR as usize);
-                }
-
-                self.Type(ty, buffer);
+                self.Type(inner, buffer);
             }
 
             Type::ArrayFixed(ty, len) => {
@@ -545,10 +585,7 @@ impl File {
     ) {
         let pos = if !generics.is_empty() {
             buffer.push(ELEMENT_TYPE_GENERICINST);
-            // Strip any existing `N suffix before re-deriving it (see TypeSpec).
-            let base = name.split_once('`').map_or(name, |(base, _)| base);
-            let name = format!("{base}`{}", generics.len());
-            self.TypeRef(namespace, &name)
+            self.GenericTypeRef(namespace, name, generics.len())
         } else {
             self.TypeRef(namespace, name)
         };
@@ -586,15 +623,19 @@ impl File {
 
     /// Stores a method signature and returns its blob offset.
     fn MethodDefSig(&mut self, signature: &Signature) -> BlobId {
-        let mut buffer = vec![signature.flags.0];
+        let mut buffer = Vec::new();
+        self.Signature(signature, &mut buffer);
+        self.blobs.insert(&buffer)
+    }
+
+    fn Signature(&mut self, signature: &Signature, buffer: &mut Vec<u8>) {
+        buffer.push(signature.flags.0);
         buffer.write_compressed(signature.types.len());
-        self.Type(&signature.return_type, &mut buffer);
+        self.Type(&signature.return_type, buffer);
 
         for ty in &signature.types {
-            self.Type(ty, &mut buffer);
+            self.Type(ty, buffer);
         }
-
-        self.blobs.insert(&buffer)
     }
 
     fn ConstantValue(&mut self, value: &Value) -> BlobId {
@@ -634,6 +675,9 @@ impl File {
                 };
                 buffer.write_compressed(enum_name.len());
                 buffer.extend_from_slice(enum_name.as_bytes());
+            } else if let Value::TypeName(_) = value {
+                // SERIALIZATION_TYPE_TYPE (ECMA-335 II.23.3): the value is a SerString.
+                buffer.push(0x50);
             } else {
                 buffer.push(value.ty().code());
             }

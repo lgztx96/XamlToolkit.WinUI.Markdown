@@ -60,7 +60,7 @@ impl MethodParam<'_> {
         self.has_attribute("RetValAttribute")
     }
 
-    /// Returns the raw count or byte-size relationship encoded by Win32 metadata attributes.
+    /// Returns the entry count or byte-size relationship encoded by `BufferAttribute`.
     ///
     /// This only decodes the attribute. Consumers remain responsible for validating signed values,
     /// parameter positions, element sizes, and whether a public slice or span is appropriate.
@@ -68,25 +68,26 @@ impl MethodParam<'_> {
         let mut result = None;
 
         for attribute in self.attributes() {
-            for (name, value) in attribute.value() {
-                let relationship = match (attribute.name(), name.as_str(), value) {
-                    ("NativeArrayInfoAttribute", "CountParamIndex", Value::I16(value)) => {
-                        BufferRelationship::ElementsParam(value)
+            if attribute.namespace() == "Windows.Win32.Metadata"
+                && attribute.name() == "BufferAttribute"
+            {
+                let info = BufferInfo::from_values(&attribute.value())?;
+                let relationship = match (info.bytes, info.count) {
+                    (false, BufferSize::Constant(value)) => {
+                        BufferRelationship::ElementsConst(value.try_into().ok()?)
                     }
-                    ("NativeArrayInfoAttribute", "CountConst", Value::I32(value)) => {
-                        BufferRelationship::ElementsConst(value)
+                    (false, BufferSize::Parameter(index)) => {
+                        BufferRelationship::ElementsParam(index.try_into().ok()?)
                     }
-                    ("MemorySizeAttribute", "BytesParamIndex", Value::I16(value)) => {
-                        BufferRelationship::BytesParam(value)
+                    (true, BufferSize::Parameter(index)) => {
+                        BufferRelationship::BytesParam(index.try_into().ok()?)
                     }
-                    ("NativeArrayInfoAttribute", "CountParamIndex" | "CountConst", _)
-                    | ("MemorySizeAttribute", "BytesParamIndex", _) => return None,
-                    _ => continue,
+                    _ => return None,
                 };
-
-                if result.replace(relationship).is_some() {
+                if result.is_some_and(|previous| previous != relationship) {
                     return None;
                 }
+                result = Some(relationship);
             }
         }
 

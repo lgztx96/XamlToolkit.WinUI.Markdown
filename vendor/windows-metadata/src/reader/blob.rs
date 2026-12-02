@@ -36,7 +36,7 @@ impl<'a> Blob<'a> {
             (self[0] as usize, 1)
         } else if self[0] & 0xC0 == 0x80 {
             ((((self[0] & 0x3F) as usize) << 8) | self[1] as usize, 2)
-        } else {
+        } else if self[0] & 0xE0 == 0xC0 {
             (
                 (((self[0] & 0x1F) as usize) << 24)
                     | ((self[1] as usize) << 16)
@@ -44,6 +44,8 @@ impl<'a> Blob<'a> {
                     | self[3] as usize,
                 4,
             )
+        } else {
+            panic!("invalid compressed integer prefix");
         }
     }
 
@@ -62,21 +64,21 @@ impl<'a> Blob<'a> {
     }
 
     pub fn read_modifiers(&mut self) -> Vec<TypeDefOrRef<'a>> {
-        let mut mods = vec![];
-        loop {
-            let (value, offset) = self.peek();
-            if value != ELEMENT_TYPE_CMOD_OPT as usize && value != ELEMENT_TYPE_CMOD_REQD as usize {
-                break;
-            } else {
-                self.offset(offset);
-                mods.push(TypeDefOrRef::decode(
-                    self.index,
-                    self.file,
-                    self.read_compressed(),
-                ));
-            }
+        std::iter::from_fn(|| self.read_modifier())
+            .map(|(_, ty)| ty)
+            .collect()
+    }
+
+    fn read_modifier(&mut self) -> Option<(bool, TypeDefOrRef<'a>)> {
+        let (value, offset) = self.peek();
+        if value != ELEMENT_TYPE_CMOD_OPT as usize && value != ELEMENT_TYPE_CMOD_REQD as usize {
+            return None;
         }
-        mods
+        self.offset(offset);
+        Some((
+            value == ELEMENT_TYPE_CMOD_REQD as usize,
+            self.decode::<TypeDefOrRef>(),
+        ))
     }
 
     pub fn read_method_signature(&mut self, generics: &[Type]) -> Signature {
@@ -97,13 +99,36 @@ impl<'a> Blob<'a> {
         }
     }
 
+    fn read_type_modifiers(&mut self, pointer: bool) -> (bool, bool) {
+        let mut constant = false;
+        let mut fixed = false;
+        while let Some((required, def)) = self.read_modifier() {
+            if def.namespace() == "System.Runtime.CompilerServices" && def.name() == "IsConst" {
+                constant = true;
+            } else if def.namespace() == "Windows.Win32.Metadata"
+                && def.name() == "NativePointer64Attribute"
+            {
+                assert!(pointer, "NativePointer64Attribute must follow PTR");
+                assert!(required, "NativePointer64Attribute must be required");
+                assert!(!fixed, "duplicate NativePointer64Attribute");
+                fixed = true;
+            }
+        }
+        (constant, fixed)
+    }
+
     /// Reads a field or method type signature.
     pub fn read_type_signature(&mut self, generics: &[Type]) -> Type {
-        let is_const = self.read_modifiers().iter().any(|def| {
-            def.namespace() == "System.Runtime.CompilerServices" && def.name() == "IsConst"
-        });
+        let (is_const, _) = self.read_type_modifiers(false);
 
-        let is_ref = self.try_read(ELEMENT_TYPE_BYREF as usize);
+        if self.try_read(ELEMENT_TYPE_BYREF as usize) {
+            let ty = Box::new(self.read_type_signature(generics));
+            return if is_const {
+                Type::RefConst(ty)
+            } else {
+                Type::RefMut(ty)
+            };
+        }
 
         if self.try_read(ELEMENT_TYPE_VOID as usize) {
             return Type::Void;
@@ -111,37 +136,39 @@ impl<'a> Blob<'a> {
 
         let is_array = self.try_read(ELEMENT_TYPE_SZARRAY as usize);
 
-        let mut pointers = 0;
+        let mut pointers = Vec::new();
 
         while self.try_read(ELEMENT_TYPE_PTR as usize) {
-            pointers += 1;
+            let (constant, fixed) = self.read_type_modifiers(true);
+            // A leading IsConst applies to the entire pointer run; ECMA-335 II.23.2.12 also
+            // permits a modifier after each PTR for chains with mixed constness.
+            pointers.push((is_const || constant, fixed));
         }
 
-        let ty = self.read_type_code(generics);
+        let mut ty = self.read_type_code(generics);
 
-        if pointers > 0 {
-            let ptr = if is_const {
-                Type::PtrConst(Box::new(ty), pointers)
-            } else {
-                Type::PtrMut(Box::new(ty), pointers)
-            };
+        if !pointers.is_empty() {
+            for (constant, fixed) in pointers.into_iter().rev() {
+                if fixed {
+                    ty = Type::Ptr64(Box::new(ty), constant);
+                    continue;
+                }
+                ty = match (constant, ty) {
+                    (true, Type::PtrConst(inner, count)) => Type::PtrConst(inner, count + 1),
+                    (false, Type::PtrMut(inner, count)) => Type::PtrMut(inner, count + 1),
+                    (true, inner) => Type::PtrConst(Box::new(inner), 1),
+                    (false, inner) => Type::PtrMut(Box::new(inner), 1),
+                };
+            }
             if is_array {
-                Type::Array(Box::new(ptr))
+                Type::Array(Box::new(ty))
             } else {
-                ptr
+                ty
             }
         } else if is_const {
             Type::RefConst(Box::new(ty))
         } else if is_array {
-            let ty = Type::Array(Box::new(ty));
-
-            if is_ref {
-                Type::RefMut(Box::new(ty))
-            } else {
-                ty
-            }
-        } else if is_ref {
-            Type::RefMut(Box::new(ty))
+            Type::Array(Box::new(ty))
         } else {
             ty
         }
@@ -166,12 +193,13 @@ impl<'a> Blob<'a> {
             ELEMENT_TYPE_U => Type::USize,
             ELEMENT_TYPE_STRING => Type::String,
             ELEMENT_TYPE_OBJECT => Type::Object,
+            ELEMENT_TYPE_FNPTR => Type::FnPtr(Box::new(self.read_method_signature(generics))),
             ELEMENT_TYPE_VALUETYPE => {
                 let tdr = self.decode::<TypeDefOrRef>();
                 if let TypeDefOrRef::TypeSpec(def) = tdr {
                     def.ty(generics)
                 } else {
-                    Type::ValueName(TypeName::named(tdr.namespace(), tdr.name()))
+                    Type::ValueName(tdr.full_name())
                 }
             }
             ELEMENT_TYPE_CLASS => {
@@ -179,7 +207,7 @@ impl<'a> Blob<'a> {
                 if let TypeDefOrRef::TypeSpec(def) = tdr {
                     def.ty(generics)
                 } else {
-                    Type::ClassName(TypeName::named(tdr.namespace(), tdr.name()))
+                    Type::ClassName(tdr.full_name())
                 }
             }
             ELEMENT_TYPE_VAR => generics[self.read_compressed()].clone(),
@@ -216,11 +244,8 @@ impl<'a> Blob<'a> {
                     ty_generics.push(self.read_type_code(generics));
                 }
 
-                let type_name = TypeName {
-                    namespace: ty.namespace().to_string(),
-                    name: ty.name().to_string(),
-                    generics: ty_generics,
-                };
+                let mut type_name = ty.full_name();
+                type_name.generics = ty_generics;
 
                 if type_code == ELEMENT_TYPE_VALUETYPE {
                     Type::ValueName(type_name)
@@ -228,6 +253,9 @@ impl<'a> Blob<'a> {
                     Type::ClassName(type_name)
                 }
             }
+            // SERIALIZATION_TYPE_TYPE in custom attribute named argument format
+            // (ECMA-335 II.23.3): the value is a SerString naming the type.
+            0x50 => Type::ClassName(TypeName::named("System", "Type")),
             0x55 => {
                 // SERIALIZATION_TYPE_ENUM in custom attribute named argument format
                 // (ECMA-335 II.23.1.16): followed by a SerString of the enum type name.
@@ -257,6 +285,7 @@ impl<'a> Blob<'a> {
     }
 
     pub fn read_utf16(&mut self) -> String {
+        assert_eq!(self.len() % 2, 0, "expected an even UTF-16 byte length");
         let slice = self.slice;
 
         let value = if cfg!(target_endian = "little") {

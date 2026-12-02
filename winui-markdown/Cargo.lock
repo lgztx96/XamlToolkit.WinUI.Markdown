@@ -2913,7 +2913,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "windows-default",
- "windows-metadata",
+ "windows-metadata 0.100.0",
 ]
 
 [[package]]
@@ -2992,6 +2992,12 @@ checksum = "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415"
 [[package]]
 name = "windows-metadata"
 version = "0.100.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d3a758dc1da4ae61aa7f93afbb505d564c72dd6431e513ed581377857896a72"
+
+[[package]]
+name = "windows-metadata"
+version = "0.101.1"
 
 [[package]]
 name = "windows-numerics"
@@ -3137,7 +3143,7 @@ dependencies = [
  "clap",
  "pest",
  "pest_derive",
- "windows-metadata",
+ "windows-metadata 0.101.1",
 ]
 
 [[package]]
@@ -3190,7 +3196,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "sha2",
- "windows-metadata",
+ "windows-metadata 0.101.1",
 ]
 
 [[package]]

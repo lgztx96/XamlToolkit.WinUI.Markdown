@@ -103,9 +103,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 gif = "0.14.2"
 
 # The local winmd compiler writes metadata directly; the vendored windows-metadata
-# carries three writer fixes (see vendor/windows-metadata/PATCHES.md): `System.Type`
-# named attribute arguments (0x50), assembly resolution for generic type references
-# (`EventHandler`1`), and generic instantiations on event rows.
+# carries one writer fix (see vendor/windows-metadata/PATCHES.md): the .winmd Module row
+# name has to match the output file, while the Assembly name stays extensionless.
 [patch.crates-io]
 windows-metadata = { path = "../vendor/windows-metadata" }
 

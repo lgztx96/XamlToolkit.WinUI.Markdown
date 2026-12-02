@@ -1,9 +1,6 @@
 use super::*;
 use std::path::{Path, PathBuf};
 
-mod remap;
-pub use remap::Remapper;
-
 /// An error encountered while reading, combining, or writing metadata.
 pub struct Error(String);
 
@@ -34,6 +31,7 @@ pub struct Merger {
     /// `(path, arch_bits)` where bits are 1=X86, 2=X64, 4=Arm64.
     arch_inputs: Vec<(PathBuf, i32)>,
     output: PathBuf,
+    assembly_name: Option<String>,
     union_enums: bool,
 }
 
@@ -70,7 +68,7 @@ impl Merger {
     /// Unions same-named enums across inputs into a single enum, deduplicating members.
     ///
     /// Without this, two inputs that each define an enum with the same namespace and name
-    /// produce two `TypeDef` rows. `tool_win32` uses this to reconcile a value type an `um`
+    /// produce two `TypeDef` rows. `tool-win32` uses this to reconcile a value type an `um`
     /// header truncates (for example `FILE_INFORMATION_CLASS`) with the complete `km`
     /// definition, yielding one enum carrying every member.
     pub fn union_enums(&mut self) -> &mut Self {
@@ -84,6 +82,12 @@ impl Merger {
         self
     }
 
+    /// Sets the assembly and module name independently of the output file name.
+    pub fn assembly_name(&mut self, name: impl Into<String>) -> &mut Self {
+        self.assembly_name = Some(name.into());
+        self
+    }
+
     /// Combines the configured inputs and writes the output winmd.
     ///
     /// Returns an error when the output is missing, an input cannot be read, or the metadata
@@ -93,13 +97,16 @@ impl Merger {
             return Err(Error::new("output is required"));
         }
 
-        let name = self
-            .output
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| {
-                Error::new(format!("invalid output path `{}`", self.output.display()))
-            })?;
+        let name = if let Some(name) = &self.assembly_name {
+            name.as_str()
+        } else {
+            self.output
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| {
+                    Error::new(format!("invalid output path `{}`", self.output.display()))
+                })?
+        };
 
         let files = read_inputs(&self.input)?;
         let index = reader::Index::new(files);
@@ -148,7 +155,7 @@ impl Merger {
                         // Remaining non-enum collisions are not expected within one arch (the `km`
                         // scrape excludes reference types other than extended enums); keep the
                         // first deterministically.
-                        write_type(&mut file, &index, arch_copies[0], None, None);
+                        write_type(&mut file, &index, arch_copies[0], None, None, None);
                     }
                 }
             }
@@ -157,7 +164,7 @@ impl Merger {
             types.sort_by(|a, b| (a.namespace(), a.name()).cmp(&(b.namespace(), b.name())));
 
             for ty in types {
-                write_type(&mut file, &index, ty, None, None);
+                write_type(&mut file, &index, ty, None, None, None);
             }
         }
 
@@ -192,14 +199,7 @@ impl Merger {
                 } else if let Some(signature) = merge_native_sized_callback(copies) {
                     let bits = copies.iter().fold(0, |acc, (_, _, bits)| acc | bits);
                     let arch = if bits == all_arches_mask { 0 } else { bits };
-                    write_type_with_signature(
-                        &mut file,
-                        idx,
-                        ty,
-                        None,
-                        Some(arch),
-                        Some(&signature),
-                    );
+                    write_type(&mut file, idx, ty, None, Some(arch), Some(&signature));
                 } else {
                     // Split value types by shape so arch-specific layouts are not lost.
                     let mut by_sig: Vec<(String, &reader::Index, reader::TypeDef, i32)> = vec![];
@@ -213,7 +213,7 @@ impl Merger {
                     }
                     for (_, cidx, c, bits) in &by_sig {
                         let arch = if *bits == all_arches_mask { 0 } else { *bits };
-                        write_type(&mut file, cidx, *c, None, Some(arch));
+                        write_type(&mut file, cidx, *c, None, Some(arch), None);
                     }
                 }
             }
@@ -277,16 +277,6 @@ fn write_type(
     def: reader::TypeDef,
     outer: Option<writer::TypeDef>,
     arch_override: Option<i32>,
-) {
-    write_type_with_signature(file, index, def, outer, arch_override, None);
-}
-
-fn write_type_with_signature(
-    file: &mut writer::File,
-    index: &reader::Index,
-    def: reader::TypeDef,
-    outer: Option<writer::TypeDef>,
-    arch_override: Option<i32>,
     signature_override: Option<&Signature>,
 ) {
     let extends = def
@@ -320,7 +310,7 @@ fn write_type_with_signature(
         .map(|param| Type::Generic(param.name().to_string(), param.sequence()))
         .collect();
 
-    write_attributes_with_arch(
+    write_attributes(
         file,
         writer::HasAttribute::TypeDef(type_def),
         def,
@@ -333,6 +323,7 @@ fn write_type_with_signature(
             file,
             writer::HasAttribute::InterfaceImpl(interface_impl),
             map,
+            None,
         );
     }
 
@@ -350,7 +341,7 @@ fn write_type_with_signature(
 
     if !is_winrt_class {
         for method in def.methods() {
-            write_method_with_signature(
+            write_method(
                 file,
                 method,
                 &generics,
@@ -371,16 +362,19 @@ fn write_type_with_signature(
     for inner_def in index.nested(def) {
         debug_assert!(inner_def.namespace().is_empty());
         debug_assert!(inner_def.flags().is_nested());
-        write_type(file, index, inner_def, Some(type_def), arch_override);
+        write_type(file, index, inner_def, Some(type_def), arch_override, None);
     }
 }
 
 fn write_field(file: &mut writer::File, field: reader::Field, arch_override: Option<i32>) {
     let field_def = file.Field(field.name(), &field.ty(), field.flags());
+    if let Some(offset) = field.offset() {
+        file.FieldLayout(field_def, offset);
+    }
     if let Some(constant) = field.constant() {
         file.Constant(writer::HasConstant::Field(field_def), &constant.value());
     }
-    write_attributes_with_arch(
+    write_attributes(
         file,
         writer::HasAttribute::Field(field_def),
         field,
@@ -431,7 +425,7 @@ fn write_class_union(file: &mut writer::File, index: &reader::Index, copies: &[r
         .unwrap_or_default();
     let type_def = file.TypeDef(def.namespace(), def.name(), extends, def.flags());
 
-    write_attributes_with_arch(file, writer::HasAttribute::TypeDef(type_def), def, None);
+    write_attributes(file, writer::HasAttribute::TypeDef(type_def), def, None);
 
     let generics: Vec<_> = def
         .generic_params()
@@ -441,11 +435,7 @@ fn write_class_union(file: &mut writer::File, index: &reader::Index, copies: &[r
     let mut seen_fields: HashSet<String> = HashSet::new();
     for copy in copies {
         for field in copy.fields() {
-            let value = field
-                .constant()
-                .map(|c| format!("{:?}", c.value()))
-                .unwrap_or_default();
-            let key = format!("{}|{:?}|{value}", field.name(), field.ty());
+            let key = field_sig(field, false);
             if seen_fields.insert(key) {
                 write_field(file, field, None);
             }
@@ -455,15 +445,15 @@ fn write_class_union(file: &mut writer::File, index: &reader::Index, copies: &[r
     let mut seen_methods: HashSet<String> = HashSet::new();
     for copy in copies {
         for method in copy.methods() {
-            let key = format!("{}|{:?}", method.name(), method.signature(&generics));
+            let key = method_sig(method, &generics, false);
             if seen_methods.insert(key) {
-                write_method(file, method, &generics, None);
+                write_method(file, method, &generics, None, None);
             }
         }
     }
 
     for inner_def in index.nested(def) {
-        write_type(file, index, inner_def, Some(type_def), None);
+        write_type(file, index, inner_def, Some(type_def), None, None);
     }
 }
 
@@ -577,7 +567,7 @@ fn write_enum_union(file: &mut writer::File, copies: &[reader::TypeDef]) -> Resu
         .unwrap_or_default();
 
     let type_def = file.TypeDef(base.namespace(), base.name(), extends, base.flags());
-    write_attributes_with_arch(file, writer::HasAttribute::TypeDef(type_def), base, None);
+    write_attributes(file, writer::HasAttribute::TypeDef(type_def), base, None);
 
     for field in base.fields() {
         write_field(file, field, None);
@@ -590,15 +580,6 @@ fn write_enum_union(file: &mut writer::File, copies: &[reader::TypeDef]) -> Resu
 }
 
 fn write_method(
-    file: &mut writer::File,
-    method: reader::MethodDef,
-    generics: &[Type],
-    arch_override: Option<i32>,
-) {
-    write_method_with_signature(file, method, generics, arch_override, None);
-}
-
-fn write_method_with_signature(
     file: &mut writer::File,
     method: reader::MethodDef,
     generics: &[Type],
@@ -620,9 +601,9 @@ fn write_method_with_signature(
     );
     for param_def in method.params() {
         let param = file.Param(param_def.name(), param_def.sequence(), param_def.flags());
-        write_attributes(file, writer::HasAttribute::Param(param), param_def);
+        write_attributes(file, writer::HasAttribute::Param(param), param_def, None);
     }
-    write_attributes_with_arch(
+    write_attributes(
         file,
         writer::HasAttribute::MethodDef(method_def),
         method,
@@ -657,7 +638,7 @@ fn merge_native_sized_callback(
     let first_def = copies[0].1;
     if copies.iter().any(|(_, def, _)| {
         def.flags() != first_def.flags()
-            || callback_attributes(*def) != callback_attributes(first_def)
+            || attributes_sig(*def, true) != attributes_sig(first_def, true)
     }) {
         return None;
     }
@@ -672,12 +653,10 @@ fn merge_native_sized_callback(
         .collect::<Option<_>>()?;
 
     let first = methods[0].0;
-    if methods.iter().any(|(method, _)| {
-        method.flags() != first.flags()
-            || method.impl_flags() != first.impl_flags()
-            || callback_attributes(*method) != callback_attributes(first)
-            || callback_params(*method) != callback_params(first)
-    }) {
+    if methods
+        .iter()
+        .any(|(method, _)| method_contract(*method, false) != method_contract(first, false))
+    {
         return None;
     }
 
@@ -727,44 +706,72 @@ fn is_unmanaged_callback(def: reader::TypeDef) -> bool {
         })
 }
 
-fn callback_params(
-    method: reader::MethodDef,
-) -> Vec<(
-    String,
-    u16,
-    ParamAttributes,
-    Vec<(String, String, Vec<(String, Value)>)>,
-)> {
-    method
+fn field_sig(field: reader::Field, arch_override: bool) -> String {
+    format!(
+        "{}|{:?}|{:?}|{:?}|{:?}|{}",
+        field.name(),
+        field.ty(),
+        field.constant().map(|constant| constant.value()),
+        field.offset(),
+        field.flags(),
+        attributes_sig(field, arch_override),
+    )
+}
+
+fn method_sig(method: reader::MethodDef, generics: &[Type], arch_override: bool) -> String {
+    format!(
+        "{}|{:?}|{}",
+        method.name(),
+        method.signature(generics),
+        method_contract(method, arch_override),
+    )
+}
+
+// Keep the contract separate from the signature so native-sized callback reconciliation can
+// compare the remaining published contract before normalizing integer widths.
+fn method_contract(method: reader::MethodDef, arch_override: bool) -> String {
+    let params: Vec<_> = method
         .params()
         .map(|param| {
             (
                 param.name().to_string(),
                 param.sequence(),
                 param.flags(),
-                callback_attributes(param),
+                attributes_sig(param, false),
             )
         })
-        .collect()
+        .collect();
+    let import = method
+        .impl_map()
+        .map(|map| (map.flags(), map.import_name(), map.import_scope().name()));
+    format!(
+        "{:?}|{:?}|{params:?}|{import:?}|{}",
+        method.flags(),
+        method.impl_flags(),
+        attributes_sig(method, arch_override),
+    )
 }
 
-fn callback_attributes<'a, R: HasAttributes<'a>>(
-    row: R,
-) -> Vec<(String, String, Vec<(String, Value)>)> {
-    row.attributes()
+fn attributes_sig<'a, R: HasAttributes<'a>>(row: R, arch_override: bool) -> String {
+    let attributes: Vec<_> = row
+        .attributes()
         .filter_map(|attribute| {
-            let ty = attribute.ctor().parent();
-            (!(ty.namespace() == "Windows.Win32.Metadata"
+            let ctor = attribute.ctor();
+            let ty = ctor.parent();
+            (!(arch_override
+                && ty.namespace() == "Windows.Win32.Metadata"
                 && ty.name() == "SupportedArchitectureAttribute"))
                 .then(|| {
                     (
-                        ty.namespace().to_string(),
-                        ty.name().to_string(),
+                        ty.namespace(),
+                        ty.name(),
+                        ctor.signature(&[]),
                         attribute.value(),
                     )
                 })
         })
-        .collect()
+        .collect();
+    format!("{attributes:?}")
 }
 
 fn merge_native_sized_type(copies: &[(&Type, i32)]) -> Option<(Type, bool)> {
@@ -833,13 +840,14 @@ fn write_type_arch_merged(
         .map(|p| Type::Generic(p.name().to_string(), p.sequence()))
         .collect();
 
-    write_attributes_with_arch(file, writer::HasAttribute::TypeDef(type_def), def, Some(0));
+    write_attributes(file, writer::HasAttribute::TypeDef(type_def), def, Some(0));
     for map in def.interface_impls() {
         let interface_impl = file.InterfaceImpl(type_def, &map.interface(&generics));
         write_attributes(
             file,
             writer::HasAttribute::InterfaceImpl(interface_impl),
             map,
+            None,
         );
     }
     for generic in def.generic_params() {
@@ -851,15 +859,10 @@ fn write_type_arch_merged(
         );
     }
 
-    // Include constant values in the key so divergent constants survive.
     let mut fields: BTreeMap<String, (reader::Field, i32)> = BTreeMap::new();
     for (_, ty, bits) in copies {
         for field in ty.fields() {
-            let val = field
-                .constant()
-                .map(|c| format!("{:?}", c.value()))
-                .unwrap_or_default();
-            let key = format!("{}|{:?}|{val}", field.name(), field.ty());
+            let key = field_sig(field, true);
             fields.entry(key).or_insert((field, 0)).1 |= bits;
         }
     }
@@ -873,7 +876,7 @@ fn write_type_arch_merged(
         let mut methods: BTreeMap<String, (reader::MethodDef, i32)> = BTreeMap::new();
         for (_, ty, bits) in copies {
             for method in ty.methods() {
-                let key = format!("{}|{:?}", method.name(), method.signature(&generics));
+                let key = method_sig(method, &generics, true);
                 methods.entry(key).or_insert((method, 0)).1 |= bits;
             }
         }
@@ -883,6 +886,7 @@ fn write_type_arch_merged(
                 method,
                 &generics,
                 Some(if bits == all_mask { 0 } else { bits }),
+                None,
             );
         }
     }
@@ -896,54 +900,47 @@ fn write_type_arch_merged(
     }
 
     for inner_def in index.nested(def) {
-        write_type(file, index, inner_def, Some(type_def), Some(0));
+        write_type(file, index, inner_def, Some(type_def), Some(0), None);
     }
 }
 
-/// Signatures include layout, methods, constants, alignment, and nested shapes so arch-specific
-/// value types do not collapse into one neutral definition.
+/// Include member contracts, type attributes, layout, and nested shapes so architecture-specific
+/// definitions do not collapse into one neutral definition.
 fn type_sig(index: &reader::Index, def: reader::TypeDef) -> String {
-    let fields: Vec<String> = def
-        .fields()
-        .map(|f| {
-            let val = f
-                .constant()
-                .map(|c| format!("{:?}", c.value()))
-                .unwrap_or_default();
-            format!("{}:{:?}={val}", f.name(), f.ty())
-        })
-        .collect();
+    let fields: Vec<String> = def.fields().map(|field| field_sig(field, false)).collect();
     let methods: Vec<String> = def
         .methods()
-        .map(|m| format!("{}:{:?}", m.name(), m.signature(&[])))
+        .map(|method| method_sig(method, &[], false))
         .collect();
     let layout = def
         .class_layout()
         .map(|l| (l.packing_size(), l.class_size()));
-    let align = def
-        .find_attribute("AlignmentAttribute")
-        .map(|a| format!("{:?}", a.value()));
+    let attributes = attributes_sig(def, true);
     // Recurse into nested shapes; outer fields reference only invariant nested leaf names.
     let nested: Vec<String> = index
         .nested(def)
         .map(|inner| format!("{}={}", inner.name(), type_sig(index, inner)))
         .collect();
     format!(
-        "{fields:?}|{methods:?}|{layout:?}|{align:?}|{:?}|{nested:?}",
+        "{fields:?}|{methods:?}|{layout:?}|{attributes}|{:?}|{nested:?}",
         def.flags()
     )
 }
 
-fn write_attributes<'a, R: HasAttributes<'a>>(
+fn write_attribute(
     file: &mut writer::File,
     parent: writer::HasAttribute,
-    row: R,
+    ty: &TypeName,
+    signature: &Signature,
+    values: &[(String, Value)],
 ) {
-    write_attributes_with_arch(file, parent, row, None);
+    let attribute_ref = writer::MemberRefParent::TypeRef(file.TypeRef(&ty.namespace, &ty.name));
+    let ctor_ref = file.MemberRef(".ctor", signature, attribute_ref);
+    file.Attribute(parent, writer::AttributeType::MemberRef(ctor_ref), values);
 }
 
 /// Copies attributes, optionally replacing `SupportedArchitectureAttribute`.
-fn write_attributes_with_arch<'a, R: HasAttributes<'a>>(
+fn write_attributes<'a, R: HasAttributes<'a>>(
     file: &mut writer::File,
     parent: writer::HasAttribute,
     row: R,
@@ -960,14 +957,11 @@ fn write_attributes_with_arch<'a, R: HasAttributes<'a>>(
             continue;
         }
 
-        let attribute_ref =
-            writer::MemberRefParent::TypeRef(file.TypeRef(ty.namespace(), ty.name()));
-
-        let ctor_ref = file.MemberRef(".ctor", &ctor.signature(&[]), attribute_ref);
-
-        file.Attribute(
+        write_attribute(
+            file,
             parent,
-            writer::AttributeType::MemberRef(ctor_ref),
+            &TypeName::named(ty.namespace(), ty.name()),
+            &ctor.signature(&[]),
             &attribute.value(),
         );
     }

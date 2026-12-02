@@ -2,9 +2,9 @@ use super::*;
 
 pub struct File {
     bytes: Vec<u8>,
-    strings: usize,
-    blobs: usize,
-    tables: [Table; 18],
+    strings: std::ops::Range<usize>,
+    blobs: std::ops::Range<usize>,
+    tables: [Table; 24],
 }
 
 impl File {
@@ -12,109 +12,117 @@ impl File {
         std::fs::read(path).ok().and_then(Self::new)
     }
 
+    /// Reads a PE metadata container, checking header, stream, and table extents.
+    ///
+    /// Malformed row contents or signatures can still panic during subsequent reads.
     pub fn new(bytes: Vec<u8>) -> Option<Self> {
         let mut result = Self {
             bytes,
-            strings: 0,
-            blobs: 0,
+            strings: 0..0,
+            blobs: 0..0,
             tables: Default::default(),
         };
 
-        let dos = result.bytes.view_as::<IMAGE_DOS_HEADER>(0)?;
+        let dos = result.bytes.copy_as::<IMAGE_DOS_HEADER>(0)?;
+        let nt_offset = usize::try_from(i32::from_le(dos.e_lfanew)).ok()?;
 
-        if dos.e_magic != IMAGE_DOS_SIGNATURE as u16
-            || result.bytes.copy_as::<u32>(dos.e_lfanew as usize)? != IMAGE_NT_SIGNATURE as u32
+        if u16::from_le(dos.e_magic) != IMAGE_DOS_SIGNATURE as u16
+            || u32::from_le(result.bytes.copy_as::<u32>(nt_offset)?) != IMAGE_NT_SIGNATURE as u32
         {
             return None;
         }
 
-        let file_offset = dos.e_lfanew as usize + size_of::<u32>();
-        let file = result.bytes.view_as::<IMAGE_FILE_HEADER>(file_offset)?;
+        let file_offset = nt_offset + size_of::<u32>();
+        let file = result.bytes.copy_as::<IMAGE_FILE_HEADER>(file_offset)?;
 
         let optional_offset = file_offset + size_of::<IMAGE_FILE_HEADER>();
-
-        let (com_virtual_address, sections) =
-            match result.bytes.copy_as::<u16>(optional_offset)? as i32 {
-                IMAGE_NT_OPTIONAL_HDR32_MAGIC => {
-                    let optional = result
-                        .bytes
-                        .view_as::<IMAGE_OPTIONAL_HEADER32>(optional_offset)?;
-                    (
-                        optional.DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR as usize]
-                            .VirtualAddress,
-                        result.bytes.view_as_slice_of::<IMAGE_SECTION_HEADER>(
-                            optional_offset + size_of::<IMAGE_OPTIONAL_HEADER32>(),
-                            file.NumberOfSections as usize,
-                        )?,
-                    )
-                }
-                IMAGE_NT_OPTIONAL_HDR64_MAGIC => {
-                    let optional = result
-                        .bytes
-                        .view_as::<IMAGE_OPTIONAL_HEADER64>(optional_offset)?;
-                    (
-                        optional.DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR as usize]
-                            .VirtualAddress,
-                        result.bytes.view_as_slice_of::<IMAGE_SECTION_HEADER>(
-                            optional_offset + size_of::<IMAGE_OPTIONAL_HEADER64>(),
-                            file.NumberOfSections as usize,
-                        )?,
-                    )
-                }
-                _ => return None,
-            };
-
-        let clr = result.bytes.view_as::<IMAGE_COR20_HEADER>(offset_from_rva(
-            section_from_rva(sections, com_virtual_address)?,
-            com_virtual_address,
-        ))?;
-
-        if clr.cb != size_of::<IMAGE_COR20_HEADER>() as u32 {
-            return None;
-        }
-
-        let metadata_offset = offset_from_rva(
-            section_from_rva(sections, clr.MetaData.VirtualAddress)?,
-            clr.MetaData.VirtualAddress,
-        );
-        let metadata = result.bytes.view_as::<METADATA_HEADER>(metadata_offset)?;
-
-        if metadata.signature != METADATA_SIGNATURE {
-            return None;
-        }
-
-        // `METADATA_HEADER` is variable-sized, so derive the stream offset from its encoded
-        // length.
-        let mut view = metadata_offset + metadata.length as usize + 20;
-        let mut tables_data: (usize, usize) = (0, 0);
-
-        for _ in 0..result
-            .bytes
-            .copy_as::<u16>(metadata_offset + metadata.length as usize + 18)?
+        let sections_offset =
+            optional_offset.checked_add(u16::from_le(file.SizeOfOptionalHeader) as usize)?;
+        let optional = result.bytes.get(optional_offset..sections_offset)?;
+        let (directories, directory_count) = match u16::from_le(optional.copy_as::<u16>(0)?) as i32
         {
-            let stream_offset = result.bytes.copy_as::<u32>(view)? as usize;
-            let stream_len = result.bytes.copy_as::<u32>(view + 4)? as usize;
-            let stream_name = result.bytes.view_as_str(view + 8)?;
-            match stream_name {
-                b"#Strings" => result.strings = metadata_offset + stream_offset,
-                b"#Blob" => result.blobs = metadata_offset + stream_offset,
-                b"#~" => tables_data = (metadata_offset + stream_offset, stream_len),
-                b"#GUID" | b"#US" => {}
-                rest => panic!("{rest:?}"),
+            IMAGE_NT_OPTIONAL_HDR32_MAGIC => {
+                let optional = optional.copy_as::<IMAGE_OPTIONAL_HEADER32>(0)?;
+                (optional.DataDirectory, optional.NumberOfRvaAndSizes)
             }
-            let mut padding = 4 - stream_name.len() % 4;
-            if padding == 0 {
-                padding = 4;
+            IMAGE_NT_OPTIONAL_HDR64_MAGIC => {
+                let optional = optional.copy_as::<IMAGE_OPTIONAL_HEADER64>(0)?;
+                (optional.DataDirectory, optional.NumberOfRvaAndSizes)
             }
-            view += 8 + stream_name.len() + padding;
+            _ => return None,
+        };
+        if u32::from_le(directory_count) <= IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR as u32 {
+            return None;
+        }
+        let com = directories[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR as usize];
+        if u32::from_le(com.Size) < size_of::<IMAGE_COR20_HEADER>() as u32 {
+            return None;
         }
 
-        let heap_sizes = result.bytes.copy_as::<u8>(tables_data.0 + 6)?;
+        let sections_len =
+            u16::from_le(file.NumberOfSections) as usize * size_of::<IMAGE_SECTION_HEADER>();
+        let sections = result
+            .bytes
+            .get(sections_offset..sections_offset.checked_add(sections_len)?)?;
+
+        let clr_range = range_from_rva(
+            sections,
+            u32::from_le(com.VirtualAddress),
+            u32::from_le(com.Size) as usize,
+        )?;
+        let clr = result
+            .bytes
+            .get(clr_range)?
+            .copy_as::<IMAGE_COR20_HEADER>(0)?;
+
+        if u32::from_le(clr.cb) != size_of::<IMAGE_COR20_HEADER>() as u32 {
+            return None;
+        }
+
+        let metadata_range = range_from_rva(
+            sections,
+            u32::from_le(clr.MetaData.VirtualAddress),
+            u32::from_le(clr.MetaData.Size) as usize,
+        )?;
+        let metadata_offset = metadata_range.start;
+        let metadata = result.bytes.get(metadata_range)?;
+
+        if u32::from_le(metadata.copy_as::<u32>(0)?) != METADATA_SIGNATURE {
+            return None;
+        }
+
+        let version_len = u32::from_le(metadata.copy_as::<u32>(12)?) as usize;
+        let mut view = version_len.checked_add(20)?;
+        let mut tables_data = None;
+
+        for _ in 0..u16::from_le(metadata.copy_as::<u16>(view - 2)?) {
+            let stream_offset = u32::from_le(metadata.copy_as::<u32>(view)?) as usize;
+            let stream_len = u32::from_le(metadata.copy_as::<u32>(view + 4)?) as usize;
+            let stream_end = stream_offset.checked_add(stream_len)?;
+            metadata.get(stream_offset..stream_end)?;
+            let range = metadata_offset + stream_offset..metadata_offset + stream_end;
+            let stream_name = metadata.view_as_str(view + 8)?;
+            match stream_name {
+                b"#Strings" => result.strings = range,
+                b"#Blob" => result.blobs = range,
+                b"#~" => tables_data = Some(range),
+                b"#GUID" | b"#US" => {}
+                _ => return None,
+            }
+            let padding = 4 - stream_name.len() % 4;
+            view += 8 + stream_name.len() + padding;
+            metadata.get(..view)?;
+        }
+
+        let tables_data = tables_data?;
+        let table_bytes = result.bytes.get(tables_data.clone())?;
+        table_bytes.get(..24)?;
+        let heap_sizes = table_bytes.copy_as::<u8>(6)?;
         let string_index_size = if (heap_sizes & 1) == 1 { 4 } else { 2 };
         let guid_index_size = if ((heap_sizes >> 1) & 1) == 1 { 4 } else { 2 };
         let blob_index_size = if ((heap_sizes >> 2) & 1) == 1 { 4 } else { 2 };
-        let valid_bits = result.bytes.copy_as::<u64>(tables_data.0 + 8)?;
-        view = tables_data.0 + 24;
+        let valid_bits = u64::from_le(table_bytes.copy_as::<u64>(8)?);
+        view = 24;
 
         // These tables determine sizes and offsets for later tables.
         let unused_empty = Table::default();
@@ -124,20 +132,14 @@ impl File {
         let mut unused_assembly_ref = Table::default();
         let mut unused_assembly_ref_processor = Table::default();
         let mut unused_decl_security = Table::default();
-        let mut unused_event = Table::default();
-        let mut unused_event_map = Table::default();
         let mut unused_exported_type = Table::default();
-        let mut unused_field_layout = Table::default();
         let mut unused_field_marshal = Table::default();
         let mut unused_field_rva = Table::default();
         let mut unused_file = Table::default();
         let mut unused_generic_param_constraint = Table::default();
         let mut unused_manifest_resource = Table::default();
         let mut unused_method_impl = Table::default();
-        let mut unused_method_semantics = Table::default();
         let mut unused_method_spec = Table::default();
-        let mut unused_property = Table::default();
-        let mut unused_property_map = Table::default();
         let mut unused_standalone_sig = Table::default();
         let mut unused_module = Table::default();
 
@@ -146,7 +148,7 @@ impl File {
                 continue;
             }
 
-            let len = result.bytes.copy_as::<u32>(view)? as usize;
+            let len = u32::from_le(table_bytes.copy_as::<u32>(view)?) as usize;
             view += 4;
 
             match i {
@@ -163,13 +165,13 @@ impl File {
                 0x0d => unused_field_marshal.len = len,
                 0x0e => unused_decl_security.len = len,
                 0x0f => result.tables[ClassLayout::TABLE].len = len,
-                0x10 => unused_field_layout.len = len,
+                0x10 => result.tables[FieldLayout::TABLE].len = len,
                 0x11 => unused_standalone_sig.len = len,
-                0x12 => unused_event_map.len = len,
-                0x14 => unused_event.len = len,
-                0x15 => unused_property_map.len = len,
-                0x17 => unused_property.len = len,
-                0x18 => unused_method_semantics.len = len,
+                0x12 => result.tables[EventMap::TABLE].len = len,
+                0x14 => result.tables[Event::TABLE].len = len,
+                0x15 => result.tables[PropertyMap::TABLE].len = len,
+                0x17 => result.tables[Property::TABLE].len = len,
+                0x18 => result.tables[MethodSemantics::TABLE].len = len,
                 0x19 => unused_method_impl.len = len,
                 0x1a => result.tables[ModuleRef::TABLE].len = len,
                 0x1b => result.tables[TypeSpec::TABLE].len = len,
@@ -188,7 +190,7 @@ impl File {
                 0x2a => result.tables[GenericParam::TABLE].len = len,
                 0x2b => unused_method_spec.len = len,
                 0x2c => unused_generic_param_constraint.len = len,
-                _ => unreachable!(),
+                _ => return None,
             };
         }
 
@@ -201,7 +203,7 @@ impl File {
         let has_constant = coded_index_size(&[
             tables[Field::TABLE].len,
             tables[MethodParam::TABLE].len,
-            unused_property.len,
+            result.tables[Property::TABLE].len,
         ]);
         let has_field_marshal =
             coded_index_size(&[tables[Field::TABLE].len, tables[MethodParam::TABLE].len]);
@@ -217,7 +219,10 @@ impl File {
             tables[MethodDef::TABLE].len,
             tables[TypeSpec::TABLE].len,
         ]);
-        let has_semantics = coded_index_size(&[unused_event.len, unused_property.len]);
+        let has_semantics = coded_index_size(&[
+            result.tables[Event::TABLE].len,
+            result.tables[Property::TABLE].len,
+        ]);
         let method_def_or_ref =
             coded_index_size(&[tables[MethodDef::TABLE].len, tables[MemberRef::TABLE].len]);
         let member_forwarded =
@@ -252,8 +257,8 @@ impl File {
             tables[InterfaceImpl::TABLE].len,
             tables[MemberRef::TABLE].len,
             unused_module.len,
-            unused_property.len,
-            unused_event.len,
+            result.tables[Property::TABLE].len,
+            result.tables[Event::TABLE].len,
             unused_standalone_sig.len,
             tables[ModuleRef::TABLE].len,
             tables[TypeSpec::TABLE].len,
@@ -305,15 +310,15 @@ impl File {
             0,
         );
         unused_decl_security.set_columns(2, has_decl_security, blob_index_size, 0, 0, 0);
-        unused_event_map.set_columns(
+        result.tables[EventMap::TABLE].set_columns(
             result.tables[TypeDef::TABLE].index_width(),
-            unused_event.index_width(),
+            result.tables[Event::TABLE].index_width(),
             0,
             0,
             0,
             0,
         );
-        unused_event.set_columns(2, string_index_size, type_def_or_ref, 0, 0, 0);
+        result.tables[Event::TABLE].set_columns(2, string_index_size, type_def_or_ref, 0, 0, 0);
         unused_exported_type.set_columns(
             4,
             4,
@@ -323,7 +328,14 @@ impl File {
             0,
         );
         result.tables[Field::TABLE].set_columns(2, string_index_size, blob_index_size, 0, 0, 0);
-        unused_field_layout.set_columns(4, result.tables[Field::TABLE].index_width(), 0, 0, 0, 0);
+        result.tables[FieldLayout::TABLE].set_columns(
+            4,
+            result.tables[Field::TABLE].index_width(),
+            0,
+            0,
+            0,
+            0,
+        );
         unused_field_marshal.set_columns(has_field_marshal, blob_index_size, 0, 0, 0, 0);
         unused_field_rva.set_columns(4, result.tables[Field::TABLE].index_width(), 0, 0, 0, 0);
         unused_file.set_columns(4, string_index_size, blob_index_size, 0, 0, 0);
@@ -384,7 +396,7 @@ impl File {
             0,
             0,
         );
-        unused_method_semantics.set_columns(
+        result.tables[MethodSemantics::TABLE].set_columns(
             2,
             result.tables[MethodDef::TABLE].index_width(),
             has_semantics,
@@ -411,10 +423,10 @@ impl File {
             0,
         );
         result.tables[MethodParam::TABLE].set_columns(2, 2, string_index_size, 0, 0, 0);
-        unused_property.set_columns(2, string_index_size, blob_index_size, 0, 0, 0);
-        unused_property_map.set_columns(
+        result.tables[Property::TABLE].set_columns(2, string_index_size, blob_index_size, 0, 0, 0);
+        result.tables[PropertyMap::TABLE].set_columns(
             result.tables[TypeDef::TABLE].index_width(),
-            unused_property.index_width(),
+            result.tables[Property::TABLE].index_width(),
             0,
             0,
             0,
@@ -439,61 +451,70 @@ impl File {
         );
         result.tables[TypeSpec::TABLE].set_columns(blob_index_size, 0, 0, 0, 0, 0);
 
-        unused_module.set_data(&mut view);
-        result.tables[TypeRef::TABLE].set_data(&mut view);
-        result.tables[TypeDef::TABLE].set_data(&mut view);
-        result.tables[Field::TABLE].set_data(&mut view);
-        result.tables[MethodDef::TABLE].set_data(&mut view);
-        result.tables[MethodParam::TABLE].set_data(&mut view);
-        result.tables[InterfaceImpl::TABLE].set_data(&mut view);
-        result.tables[MemberRef::TABLE].set_data(&mut view);
-        result.tables[Constant::TABLE].set_data(&mut view);
-        result.tables[Attribute::TABLE].set_data(&mut view);
-        unused_field_marshal.set_data(&mut view);
-        unused_decl_security.set_data(&mut view);
-        result.tables[ClassLayout::TABLE].set_data(&mut view);
-        unused_field_layout.set_data(&mut view);
-        unused_standalone_sig.set_data(&mut view);
-        unused_event_map.set_data(&mut view);
-        unused_event.set_data(&mut view);
-        unused_property_map.set_data(&mut view);
-        unused_property.set_data(&mut view);
-        unused_method_semantics.set_data(&mut view);
-        unused_method_impl.set_data(&mut view);
-        result.tables[ModuleRef::TABLE].set_data(&mut view);
-        result.tables[TypeSpec::TABLE].set_data(&mut view);
-        result.tables[ImplMap::TABLE].set_data(&mut view);
-        unused_field_rva.set_data(&mut view);
-        result.tables[Assembly::TABLE].set_data(&mut view);
-        unused_assembly_processor.set_data(&mut view);
-        unused_assembly_os.set_data(&mut view);
-        unused_assembly_ref.set_data(&mut view);
-        unused_assembly_ref_processor.set_data(&mut view);
-        unused_assembly_ref_os.set_data(&mut view);
-        unused_file.set_data(&mut view);
-        unused_exported_type.set_data(&mut view);
-        unused_manifest_resource.set_data(&mut view);
-        result.tables[NestedClass::TABLE].set_data(&mut view);
-        result.tables[GenericParam::TABLE].set_data(&mut view);
+        view += tables_data.start;
+        unused_module.set_data(&mut view)?;
+        result.tables[TypeRef::TABLE].set_data(&mut view)?;
+        result.tables[TypeDef::TABLE].set_data(&mut view)?;
+        result.tables[Field::TABLE].set_data(&mut view)?;
+        result.tables[MethodDef::TABLE].set_data(&mut view)?;
+        result.tables[MethodParam::TABLE].set_data(&mut view)?;
+        result.tables[InterfaceImpl::TABLE].set_data(&mut view)?;
+        result.tables[MemberRef::TABLE].set_data(&mut view)?;
+        result.tables[Constant::TABLE].set_data(&mut view)?;
+        result.tables[Attribute::TABLE].set_data(&mut view)?;
+        unused_field_marshal.set_data(&mut view)?;
+        unused_decl_security.set_data(&mut view)?;
+        result.tables[ClassLayout::TABLE].set_data(&mut view)?;
+        result.tables[FieldLayout::TABLE].set_data(&mut view)?;
+        unused_standalone_sig.set_data(&mut view)?;
+        result.tables[EventMap::TABLE].set_data(&mut view)?;
+        result.tables[Event::TABLE].set_data(&mut view)?;
+        result.tables[PropertyMap::TABLE].set_data(&mut view)?;
+        result.tables[Property::TABLE].set_data(&mut view)?;
+        result.tables[MethodSemantics::TABLE].set_data(&mut view)?;
+        unused_method_impl.set_data(&mut view)?;
+        result.tables[ModuleRef::TABLE].set_data(&mut view)?;
+        result.tables[TypeSpec::TABLE].set_data(&mut view)?;
+        result.tables[ImplMap::TABLE].set_data(&mut view)?;
+        unused_field_rva.set_data(&mut view)?;
+        result.tables[Assembly::TABLE].set_data(&mut view)?;
+        unused_assembly_processor.set_data(&mut view)?;
+        unused_assembly_os.set_data(&mut view)?;
+        unused_assembly_ref.set_data(&mut view)?;
+        unused_assembly_ref_processor.set_data(&mut view)?;
+        unused_assembly_ref_os.set_data(&mut view)?;
+        unused_file.set_data(&mut view)?;
+        unused_exported_type.set_data(&mut view)?;
+        unused_manifest_resource.set_data(&mut view)?;
+        result.tables[NestedClass::TABLE].set_data(&mut view)?;
+        result.tables[GenericParam::TABLE].set_data(&mut view)?;
+        unused_method_spec.set_data(&mut view)?;
+        unused_generic_param_constraint.set_data(&mut view)?;
+        if view > tables_data.end {
+            return None;
+        }
 
         Some(result)
     }
 
     pub(crate) fn usize(&self, row: usize, table: usize, column: usize) -> usize {
         let table = &self.tables[table];
+        assert!(row < table.len, "metadata row is out of bounds");
         let column = &table.columns[column];
         let offset = table.offset + row * table.width + column.offset;
         match column.width {
-            1 => self.bytes.copy_as::<u8>(offset).map_or(0, |v| v as usize),
-            2 => self.bytes.copy_as::<u16>(offset).map_or(0, |v| v as usize),
-            4 => self.bytes.copy_as::<u32>(offset).map_or(0, |v| v as usize),
-            _ => self.bytes.copy_as::<u64>(offset).map_or(0, |v| v as usize),
+            1 => self.bytes.copy_as::<u8>(offset).unwrap() as usize,
+            2 => u16::from_le(self.bytes.copy_as::<u16>(offset).unwrap()) as usize,
+            4 => u32::from_le(self.bytes.copy_as::<u32>(offset).unwrap()) as usize,
+            8 => u64::from_le(self.bytes.copy_as::<u64>(offset).unwrap()) as usize,
+            _ => unreachable!(),
         }
     }
 
     pub(crate) fn str(&self, row: usize, table: usize, column: usize) -> &str {
-        let offset = self.strings + self.usize(row, table, column);
-        let bytes = &self.bytes[offset..];
+        let heap = &self.bytes[self.strings.clone()];
+        let offset = self.usize(row, table, column);
+        let bytes = &heap[offset..];
         let nul_pos = bytes
             .iter()
             .position(|&c| c == 0)
@@ -502,8 +523,9 @@ impl File {
     }
 
     pub(crate) fn blob(&self, row: usize, table: usize, column: usize) -> &[u8] {
-        let offset = self.blobs + self.usize(row, table, column);
-        let initial_byte = self.bytes[offset];
+        let heap = &self.bytes[self.blobs.clone()];
+        let offset = self.usize(row, table, column);
+        let initial_byte = heap[offset];
 
         let (blob_size, blob_size_bytes) = match initial_byte >> 5 {
             0..=3 => (initial_byte & 0x7f, 1),
@@ -514,12 +536,12 @@ impl File {
 
         let mut blob_size = blob_size as usize;
 
-        for byte in &self.bytes[offset + 1..offset + blob_size_bytes] {
+        for byte in &heap[offset + 1..offset + blob_size_bytes] {
             blob_size = blob_size.checked_shl(8).unwrap_or(0) + (*byte as usize);
         }
 
         let offset = offset + blob_size_bytes;
-        &self.bytes[offset..offset + blob_size]
+        &heap[offset..offset + blob_size]
     }
 
     pub(crate) fn list(
@@ -638,55 +660,55 @@ impl File {
         0..self.tables[TypeDef::TABLE].len
     }
 
+    pub(crate) fn rows(&self, table: usize) -> std::ops::Range<usize> {
+        0..self.tables[table].len
+    }
+
     pub(crate) fn NestedClass(&self) -> std::ops::Range<usize> {
         0..self.tables[NestedClass::TABLE].len
     }
 }
 
-fn section_from_rva(sections: &[IMAGE_SECTION_HEADER], rva: u32) -> Option<&IMAGE_SECTION_HEADER> {
-    sections.iter().find(|&s| {
-        rva >= s.VirtualAddress && rva < s.VirtualAddress + unsafe { s.Misc.VirtualSize }
-    })
-}
-
-fn offset_from_rva(section: &IMAGE_SECTION_HEADER, rva: u32) -> usize {
-    (rva - section.VirtualAddress + section.PointerToRawData) as usize
+fn range_from_rva(sections: &[u8], rva: u32, len: usize) -> Option<std::ops::Range<usize>> {
+    sections
+        .as_chunks::<{ size_of::<IMAGE_SECTION_HEADER>() }>()
+        .0
+        .iter()
+        .find_map(|bytes| {
+            let section = bytes.copy_as::<IMAGE_SECTION_HEADER>(0)?;
+            let virtual_address = u32::from_le(section.VirtualAddress);
+            let virtual_size = u32::from_le(unsafe { section.Misc.VirtualSize });
+            let virtual_end = virtual_address.checked_add(virtual_size)?;
+            if rva < virtual_address || rva >= virtual_end {
+                return None;
+            }
+            let relative = (rva - virtual_address) as usize;
+            let end = relative.checked_add(len)?;
+            if end > virtual_size as usize || end > u32::from_le(section.SizeOfRawData) as usize {
+                return None;
+            }
+            let start = (u32::from_le(section.PointerToRawData) as usize).checked_add(relative)?;
+            Some(start..start.checked_add(len)?)
+        })
 }
 
 trait View {
-    fn view_as<T>(&self, offset: usize) -> Option<&T>;
-    fn view_as_slice_of<T>(&self, offset: usize, len: usize) -> Option<&[T]>;
     fn copy_as<T: Copy>(&self, offset: usize) -> Option<T>;
     fn view_as_str(&self, offset: usize) -> Option<&[u8]>;
     fn is_proper_length<T>(&self, offset: usize, count: usize) -> Option<()>;
-    fn is_proper_length_and_alignment<T>(&self, offset: usize, count: usize) -> Option<*const T>;
 }
 
 impl View for [u8] {
-    fn view_as<T>(&self, offset: usize) -> Option<&T> {
-        unsafe { Some(&*self.is_proper_length_and_alignment(offset, 1)?) }
-    }
-
-    fn view_as_slice_of<T>(&self, offset: usize, len: usize) -> Option<&[T]> {
-        unsafe {
-            Some(std::slice::from_raw_parts(
-                self.is_proper_length_and_alignment(offset, len)?,
-                len,
-            ))
-        }
-    }
-
     fn copy_as<T>(&self, offset: usize) -> Option<T> {
         self.is_proper_length::<T>(offset, 1)?;
 
-        // SAFETY: bounds verified by is_proper_length; T: Copy (as required by the trait
-        // definition) ensures the value can be bitwise-copied; read_unaligned handles any
-        // alignment of the source pointer.
+        // SAFETY: bounds are checked above. Callers use integers or integer-only PE headers,
+        // which accept all bit patterns; read_unaligned handles the byte buffer's alignment.
         Some(unsafe { (self[offset..].as_ptr() as *const T).read_unaligned() })
     }
 
     fn view_as_str(&self, offset: usize) -> Option<&[u8]> {
-        let buffer = &self[offset..];
+        let buffer = self.get(offset..)?;
         let pos = buffer.iter().position(|c| *c == b'\0')?;
         Some(&self[offset..offset + pos])
     }
@@ -694,17 +716,6 @@ impl View for [u8] {
     fn is_proper_length<T>(&self, offset: usize, count: usize) -> Option<()> {
         if offset.checked_add(count.checked_mul(size_of::<T>())?)? <= self.len() {
             Some(())
-        } else {
-            None
-        }
-    }
-
-    fn is_proper_length_and_alignment<T>(&self, offset: usize, count: usize) -> Option<*const T> {
-        self.is_proper_length::<T>(offset, count)?;
-        let ptr = &self[offset] as *const u8 as *const T;
-
-        if ptr.align_offset(align_of::<T>()) == 0 {
-            Some(ptr)
         } else {
             None
         }
@@ -744,12 +755,13 @@ impl Table {
         }
     }
 
-    fn set_data(&mut self, offset: &mut usize) {
+    fn set_data(&mut self, offset: &mut usize) -> Option<()> {
         if self.len != 0 {
-            let next = *offset + self.len * self.width;
+            let next = offset.checked_add(self.len.checked_mul(self.width)?)?;
             self.offset = *offset;
             *offset = next;
         }
+        Some(())
     }
 }
 
@@ -763,19 +775,6 @@ impl Column {
     fn new(offset: usize, width: usize) -> Self {
         Self { offset, width }
     }
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct METADATA_HEADER {
-    signature: u32,
-    major_version: u16,
-    minor_version: u16,
-    reserved: u32,
-    length: u32,
-    version: [u8; 20],
-    flags: u16,
-    streams: u16,
 }
 
 const METADATA_SIGNATURE: u32 = 0x424A_5342;
