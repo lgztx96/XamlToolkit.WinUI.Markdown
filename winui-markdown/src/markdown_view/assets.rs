@@ -93,6 +93,9 @@ struct PreparedAssets {
     image_generation: u64,
     palette: Rc<Palette>,
     base_url: Arc<str>,
+    /// Whether missing assets were left deferred for viewport activation. A lazy/eager
+    /// transition must rescan so eager layout starts the requests lazy layout deferred.
+    deferred: bool,
     referenced: Rc<HashSet<AssetId>>,
     /// Asset ids referenced by each top-level block that references any. A streaming
     /// append reuses only the stable blocks; keeping their ids separately is what lets
@@ -453,6 +456,7 @@ pub fn prepare(
                     && plan.image_generation == image_generation
                     && plan.palette.as_ref() == palette.as_ref()
                     && plan.base_url.as_ref() == base_url.as_ref()
+                    && plan.deferred == defer_assets
             })
             .map(|plan| Rc::clone(&plan.referenced))
     };
@@ -475,6 +479,7 @@ pub fn prepare(
                 plan.image_generation == image_generation
                     && plan.palette.as_ref() == palette.as_ref()
                     && plan.base_url.as_ref() == base_url.as_ref()
+                    && plan.deferred == defer_assets
             })
         {
             // The unchanged prefix still references the same ids. Take those ids from the
@@ -520,6 +525,7 @@ pub fn prepare(
             image_generation,
             palette: Rc::clone(palette),
             base_url,
+            deferred: defer_assets,
             referenced: Rc::clone(&referenced),
             block_assets,
         });
@@ -2673,6 +2679,25 @@ mod tests {
         let third = prepare(&state, &document, &palette, None, false);
         assert!(!Rc::ptr_eq(&first, &third));
         assert_eq!(first.as_ref(), third.as_ref());
+    }
+
+    #[test]
+    fn prepare_cache_distinguishes_deferred_and_eager_scans() {
+        let state = ViewState::new();
+        let document = crate::markdown_view::document::parse("plain text");
+        let palette = Rc::new(Palette::light());
+
+        let deferred = prepare(&state, &document, &palette, None, true);
+        assert!(state.assets.borrow().prepared.as_ref().unwrap().deferred);
+        let eager = prepare(&state, &document, &palette, None, false);
+        assert!(!Rc::ptr_eq(&deferred, &eager));
+        assert!(!state.assets.borrow().prepared.as_ref().unwrap().deferred);
+
+        let eager_again = prepare(&state, &document, &palette, None, false);
+        assert!(Rc::ptr_eq(&eager, &eager_again));
+        let deferred_again = prepare(&state, &document, &palette, None, true);
+        assert!(!Rc::ptr_eq(&eager, &deferred_again));
+        assert!(state.assets.borrow().prepared.as_ref().unwrap().deferred);
     }
 
     #[test]
