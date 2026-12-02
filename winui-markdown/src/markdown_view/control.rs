@@ -506,6 +506,9 @@ pub(crate) fn text_changed(
             return Ok(());
         }
         state.reset_stream();
+        // The callback also fires for bindings and SetText. Text now names a different
+        // document, so release the old rendered tree even when no render follows.
+        state.release_document_caches();
         state.bump_text_revision();
         state.invalidate();
     }

@@ -1352,12 +1352,16 @@ mod tests {
         *state.document_layout.borrow_mut() =
             Some(crate::markdown_view::layout::DocumentLayout::default());
 
+        let _ = state.automation_text();
+        assert!(state.automation_text_cache.borrow().is_some());
+
         state.release_document_caches();
 
         assert!(state.document_cache.borrow().is_none());
         assert!(state.rendered_document.borrow().is_none());
         assert!(state.document_layout.borrow().is_none());
         assert!(state.lazy_layout.borrow().is_none());
+        assert!(state.automation_text_cache.borrow().is_none());
         assert!(state.assets.borrow().get(id).is_none());
         assert_eq!(state.document_height(), 0.0);
     }

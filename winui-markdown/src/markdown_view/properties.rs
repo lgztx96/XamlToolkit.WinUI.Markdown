@@ -75,6 +75,10 @@ impl IMarkdownView_Impl for MarkdownView_Impl {
 
     fn SetText(&self, value: &HSTRING) -> Result<()> {
         self.state.get().reset_stream();
+        // A Text replacement is a new document. Drop the previous tree, layouts, decoded
+        // assets and automation snapshots before storing it; an unloaded view may never
+        // render again to release them.
+        self.state.get().release_document_caches();
         self.state.get().set_wide(&TEXT, value)?;
         // Refresh even when the framework suppresses the callback for an identical value.
         self.state.get().bump_text_revision();
