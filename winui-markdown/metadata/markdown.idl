@@ -11,17 +11,6 @@ namespace XamlToolkit.WinUI.Markdown
         Windows.Foundation.IAsyncOperation<Windows.Storage.Streams.IRandomAccessStream> GetImageAsync(Windows.Foundation.Uri uri);
     }
 
-   // Private bridge so one UIA text range can compare itself with another one created by
-   // the same MarkdownView automation provider.
-   /// Exposes the offsets of a UI Automation text range.
-   interface IMarkdownTextRangeOffsets
-   {
-       /// Gets the start offset of the text range.
-       Int32 Start{ get; };
-       /// Gets the end offset of the text range.
-       Int32 End{ get; };
-   }
-
     /// Renders Markdown with a XAML text block.
     [Microsoft.UI.Xaml.Markup.ContentProperty(Name = "Text")]
     [TemplatePart(Name = "PART_MarkdownContainer", Type = Microsoft.UI.Xaml.Controls.Grid)]

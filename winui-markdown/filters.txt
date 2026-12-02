@@ -332,4 +332,3 @@ Microsoft::UI::Xaml::Automation::Provider::IRawElementProviderSimple
 Microsoft::UI::Xaml::Automation::Text::TextUnit
 Microsoft::UI::Xaml::Automation::Text::TextPatternRangeEndpoint
 Microsoft::UI::Xaml::Automation::Peers::IFrameworkElementAutomationPeerFactory
-XamlToolkit::WinUI::Markdown::IMarkdownTextRangeOffsets

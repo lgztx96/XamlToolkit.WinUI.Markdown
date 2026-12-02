@@ -123,8 +123,6 @@ fn main() {
             "--implement",
             "XamlToolkit.WinUI.Markdown.ILinkClickedEventArgsFactory",
             "--implement",
-            "XamlToolkit.WinUI.Markdown.IMarkdownTextRangeOffsets",
-            "--implement",
             "XamlToolkit.WinUI.Markdown.IMarkdownViewStatics",
             "--implement",
             "Microsoft.UI.Xaml.Controls.IControlOverrides",

@@ -8,6 +8,7 @@
 //! of the UI thread's live layout; selection and geometry are deliberately limited in this
 //! first phase.
 
+use super::automation_offsets::{IMarkdownTextRangeOffsets, IMarkdownTextRangeOffsets_Impl};
 use super::properties::{MARKDOWN_VIEW_MARKER, state_of};
 use super::selection;
 use super::state::ViewState;

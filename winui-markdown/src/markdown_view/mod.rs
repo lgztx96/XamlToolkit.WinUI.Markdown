@@ -9,6 +9,7 @@
 
 pub(crate) mod assets;
 pub(crate) mod automation;
+pub(crate) mod automation_offsets;
 pub(crate) mod control;
 pub(crate) mod document;
 pub(crate) mod dwrite_text;
