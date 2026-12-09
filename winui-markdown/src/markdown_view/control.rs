@@ -1496,6 +1496,14 @@ pub(crate) fn on_resize_settled(state: &Rc<ViewState>) {
     redraw(state);
 }
 
+fn target_sizer_height(document_height: f32, viewport_height: f32, content_sized: bool) -> f32 {
+    if content_sized {
+        document_height
+    } else {
+        document_height.max(viewport_height)
+    }
+}
+
 fn sync_sizer_height(state: &Rc<ViewState>, document_height: f32) -> bool {
     // The sizer is a bare template Grid; this pass always assigns its extent, so the
     // template does not need an initial Height.
@@ -1503,7 +1511,8 @@ fn sync_sizer_height(state: &Rc<ViewState>, document_height: f32) -> bool {
         return false;
     };
     let viewport_height = scroll.ViewportHeight().unwrap_or(0.0) as f32;
-    let sizer_height = document_height.max(viewport_height);
+    let sizer_height =
+        target_sizer_height(document_height, viewport_height, state.is_content_sized());
     if (sizer_height - state.last_sizer_height()).abs() < 0.01 {
         return false;
     }
@@ -2662,6 +2671,13 @@ mod tests {
     use crate::markdown_view::document;
     use crate::markdown_view::layout::LazyLayout;
     use crate::markdown_view::theme::Palette;
+
+    #[test]
+    fn content_sized_sizer_can_shrink_below_the_previous_viewport() {
+        assert_eq!(target_sizer_height(120.0, 500.0, true), 120.0);
+        assert_eq!(target_sizer_height(620.0, 500.0, true), 620.0);
+        assert_eq!(target_sizer_height(120.0, 500.0, false), 500.0);
+    }
 
     #[test]
     fn only_leaving_the_bottom_suspends_following() {
