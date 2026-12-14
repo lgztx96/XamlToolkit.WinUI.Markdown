@@ -55,12 +55,53 @@ pub fn derive(
     name: &str,
     methods: &[WinrtMethod<'_>],
 ) {
-    let interface_string = winrt_interface_string(namespace, name, methods);
+    derive_with_source(output, target, namespace, name, methods, None);
+}
+
+pub fn derive_with_source(
+    output: &mut writer::File,
+    target: writer::HasAttribute,
+    namespace: &str,
+    name: &str,
+    methods: &[WinrtMethod<'_>],
+    source_file: Option<&str>,
+) {
+    let interface_string =
+        winrt_interface_string_with_source(namespace, name, methods, source_file);
     let (data1, data2, data3, data4) = guid_from_interface_string(&interface_string);
     emit(output, target, data1, data2, data3, data4);
 }
 
 pub fn winrt_interface_string(namespace: &str, name: &str, methods: &[WinrtMethod<'_>]) -> String {
+    winrt_interface_string_with_source(namespace, name, methods, None)
+}
+
+fn midl_guid_type_name(source_file: &str) -> String {
+    let mut ident = String::new();
+    for byte in source_file.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'_' {
+            ident.push(byte as char);
+        } else {
+            ident.push_str(&format!("{byte:02X}"));
+        }
+    }
+    format!("__MIDL___MIDL_itf_{ident}_0002_0000_0001")
+}
+
+fn is_system_guid(ty: &metadata::Type) -> bool {
+    matches!(
+        ty,
+        metadata::Type::ValueName(tn)
+            if tn.namespace == "System" && tn.name == "Guid" && tn.generics.is_empty()
+    )
+}
+
+pub fn winrt_interface_string_with_source(
+    namespace: &str,
+    name: &str,
+    methods: &[WinrtMethod<'_>],
+    source_file: Option<&str>,
+) -> String {
     let mut result = format!("{namespace}.{name}:");
     for &(method_name, params, out_flags, return_type, event_remove) in methods {
         let mut types = Vec::new();
@@ -68,11 +109,16 @@ pub fn winrt_interface_string(namespace: &str, name: &str, methods: &[WinrtMetho
             types.push("EventRegistrationToken".to_string());
         } else {
             for (index, ty) in params.iter().enumerate() {
-                winrt_parameter(
-                    &mut types,
-                    ty,
-                    out_flags.get(index).copied().unwrap_or(false),
-                );
+                let output = out_flags.get(index).copied().unwrap_or(false);
+                if !output && is_system_guid(ty) {
+                    if let Some(source_file) = source_file {
+                        types.push(midl_guid_type_name(source_file));
+                    } else {
+                        types.push("Guid".to_string());
+                    }
+                } else {
+                    winrt_parameter(&mut types, ty, output);
+                }
             }
             if *return_type != metadata::Type::Void {
                 winrt_parameter(&mut types, return_type, true);
@@ -141,6 +187,9 @@ fn winrt_type_name(ty: &metadata::Type) -> String {
         Type::Object => "Object".to_string(),
         Type::Generic(name, _) => name.clone(),
         Type::ClassName(name) | Type::ValueName(name) => {
+            if name.generics.is_empty() && name.namespace == "System" && name.name == "Guid" {
+                return "Guid".to_string();
+            }
             let mut result = format!("{}.{}", name.namespace, name.name);
             if !name.generics.is_empty() {
                 result = format!(
@@ -332,6 +381,9 @@ fn type_argument(ty: &metadata::Type) -> String {
 
 fn type_name(tn: &metadata::TypeName) -> String {
     if tn.generics.is_empty() {
+        if tn.namespace == "System" && tn.name == "Guid" {
+            return "Guid".to_string();
+        }
         format!("{}.{}", tn.namespace, tn.name)
     } else {
         let args: Vec<String> = tn.generics.iter().map(type_argument).collect();

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use windows_metadata as metadata;
 use windows_metadata::reader::{Index, TypeCategory};
 use windows_metadata::writer;
+use windows_metadata::HasAttributes;
 
 use crate::guid;
 use crate::idl::{
@@ -37,6 +38,45 @@ pub fn generate_from_idl(
     idl_path: &Path,
     output_path: &Path,
     references: &[PathBuf],
+) -> Result<(), String> {
+    let source_file = idl_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned);
+    generate_from_idl_inner(
+        idl,
+        idl_path,
+        output_path,
+        references,
+        None,
+        source_file.as_deref(),
+    )
+}
+
+pub(crate) fn generate_from_idl_with_sources(
+    idl: &idl::Idl,
+    idl_path: &Path,
+    output_path: &Path,
+    references: &[PathBuf],
+    source_files: &HashMap<(String, String), String>,
+) -> Result<(), String> {
+    generate_from_idl_inner(
+        idl,
+        idl_path,
+        output_path,
+        references,
+        Some(source_files),
+        None,
+    )
+}
+
+fn generate_from_idl_inner(
+    idl: &idl::Idl,
+    idl_path: &Path,
+    output_path: &Path,
+    references: &[PathBuf],
+    source_files: Option<&HashMap<(String, String), String>>,
+    default_source_file: Option<&str>,
 ) -> Result<(), String> {
     if idl.namespaces.is_empty() {
         return Err(format!(
@@ -99,6 +139,8 @@ pub fn generate_from_idl(
                 .map(|typedef| (typedef.name.as_str(), &typedef.ty))
                 .collect(),
             local_types: &local_types,
+            source_files,
+            default_source_file,
         };
         emitter.emit()?;
         out = emitter.out;
@@ -149,10 +191,64 @@ struct Emitter<'a> {
     index: Index,
     typedefs: HashMap<&'a str, &'a TypeSpec>,
     local_types: &'a HashMap<String, HashMap<String, TypeCategory>>,
+    source_files: Option<&'a HashMap<(String, String), String>>,
+    default_source_file: Option<&'a str>,
 }
 
 /// The signature-relevant part of a method, kept for GUID derivation.
 type GuidMethod = (String, Vec<metadata::Type>, Vec<bool>, metadata::Type, bool);
+
+struct RefAttribute {
+    namespace: String,
+    name: String,
+    signature: metadata::Signature,
+    values: Vec<(String, metadata::Value)>,
+}
+
+struct RefParam {
+    name: String,
+    flags: metadata::ParamAttributes,
+}
+
+struct RefMethod {
+    name: String,
+    signature: metadata::Signature,
+    flags: metadata::MethodAttributes,
+    attrs: Vec<RefAttribute>,
+    params: Vec<RefParam>,
+}
+
+struct RefProperty {
+    name: String,
+    ty: metadata::Type,
+    getter: Option<String>,
+    setter: Option<String>,
+}
+
+struct RefEvent {
+    name: String,
+    ty: metadata::Type,
+    adder: Option<String>,
+    remover: Option<String>,
+}
+
+#[derive(Default)]
+struct ExternalInterface {
+    methods: Vec<RefMethod>,
+    properties: Vec<RefProperty>,
+    events: Vec<RefEvent>,
+}
+
+fn ref_attributes<'a, R: HasAttributes<'a>>(row: &R) -> Vec<RefAttribute> {
+    row.attributes()
+        .map(|attr| RefAttribute {
+            namespace: attr.namespace().to_string(),
+            name: attr.name().to_string(),
+            signature: attr.ctor().signature(&[]),
+            values: attr.value(),
+        })
+        .collect()
+}
 
 impl Emitter<'_> {
     fn emit(&mut self) -> Result<(), String> {
@@ -450,6 +546,15 @@ impl Emitter<'_> {
             name: name.to_string(),
             generics: vec![],
         }
+    }
+
+    fn source_file(&self, name: &str) -> Option<String> {
+        if let Some(files) = self.source_files {
+            if let Some(file) = files.get(&(self.namespace_name.to_string(), name.to_string())) {
+                return Some(file.clone());
+            }
+        }
+        self.default_source_file.map(str::to_owned)
     }
 
     fn system_type(&self) -> metadata::Type {
@@ -815,6 +920,19 @@ impl Emitter<'_> {
                 .into_iter()
                 .find_map(|name| self.index.get(namespace, &name).next());
         }
+        let preferred = match base.to_ascii_lowercase().as_str() {
+            "contentproperty" => Some("Windows.UI.Xaml.Markup"),
+            "bindable" => Some("Windows.UI.Xaml.Data"),
+            _ => None,
+        };
+        if let Some(namespace) = preferred {
+            if let Some(def) = names
+                .iter()
+                .find_map(|name| self.index.get(namespace, name).next())
+            {
+                return Some(def);
+            }
+        }
         for namespace in [
             "Microsoft.UI.Xaml",
             "Microsoft.UI.Xaml.Data",
@@ -967,7 +1085,7 @@ impl Emitter<'_> {
                     types: vec![],
                 },
                 flags,
-                method_impl_flags(),
+                method_impl_flags(flags),
             );
             if noexcept {
                 self.attr(
@@ -988,7 +1106,7 @@ impl Emitter<'_> {
                     types: vec![ty.clone()],
                 },
                 flags,
-                method_impl_flags(),
+                method_impl_flags(flags),
             );
             if noexcept {
                 self.attr(
@@ -1039,7 +1157,7 @@ impl Emitter<'_> {
                 types: vec![handler.clone()],
             },
             flags,
-            method_impl_flags(),
+            method_impl_flags(flags),
         );
         self.out.Param("handler", 1, metadata::ParamAttributes::In);
         let remove = self.out.MethodDef(
@@ -1050,7 +1168,7 @@ impl Emitter<'_> {
                 types: vec![token.clone()],
             },
             flags,
-            method_impl_flags(),
+            method_impl_flags(flags),
         );
         self.out.Param("token", 1, metadata::ParamAttributes::In);
         let event = self.out.Event(name, handler);
@@ -1087,7 +1205,12 @@ impl Emitter<'_> {
                         "method `{name}` uses a `ref` parameter; WinRT metadata only supports `out`"
                     ))
                 } else {
-                    self.resolve(&param.ty)
+                    let ty = self.resolve(&param.ty)?;
+                    if param.out && !matches!(ty, metadata::Type::Array(_)) {
+                        Ok(metadata::Type::RefMut(Box::new(ty)))
+                    } else {
+                        Ok(ty)
+                    }
                 }
             })
             .collect::<Result<_, _>>()?;
@@ -1100,7 +1223,7 @@ impl Emitter<'_> {
                 types: types.clone(),
             },
             flags,
-            method_impl_flags(),
+            method_impl_flags(flags),
         );
         for (index, param) in params.iter().enumerate() {
             let mut param_flags = metadata::ParamAttributes::default();
@@ -1140,12 +1263,18 @@ impl Emitter<'_> {
                 if param.is_ref {
                     Err("delegate parameters cannot use `ref`".to_string())
                 } else {
-                    self.resolve(&param.ty)
+                    let ty = self.resolve(&param.ty)?;
+                    if param.out && !matches!(ty, metadata::Type::Array(_)) {
+                        Ok(metadata::Type::RefMut(Box::new(ty)))
+                    } else {
+                        Ok(ty)
+                    }
                 }
             })
             .collect::<Result<_, _>>()?;
 
         let out_flags: Vec<bool> = delegate.params.iter().map(|param| param.out).collect();
+        let source_file = self.source_file(&delegate.name);
         match explicit_guid {
             Some((data1, data2, data3, data4)) => guid::emit(
                 &mut self.out,
@@ -1155,7 +1284,7 @@ impl Emitter<'_> {
                 data3,
                 data4,
             ),
-            None => guid::derive(
+            None => guid::derive_with_source(
                 &mut self.out,
                 writer::HasAttribute::TypeDef(ty),
                 self.namespace_name,
@@ -1167,13 +1296,32 @@ impl Emitter<'_> {
                     &ret,
                     false,
                 )],
+                source_file.as_deref(),
             ),
         }
 
         self.out.MethodDef(
+            ".ctor",
+            &metadata::Signature {
+                flags: metadata::MethodCallAttributes::HASTHIS,
+                return_type: metadata::Type::Void,
+                types: vec![metadata::Type::Object, metadata::Type::ISize],
+            },
+            metadata::MethodAttributes(0x1)
+                | metadata::MethodAttributes::HideBySig
+                | metadata::MethodAttributes::SpecialName
+                | metadata::MethodAttributes::RTSpecialName,
+            metadata::MethodImplAttributes::Runtime,
+        );
+        self.out
+            .Param("object", 1, metadata::ParamAttributes::default());
+        self.out
+            .Param("method", 2, metadata::ParamAttributes::default());
+
+        self.out.MethodDef(
             "Invoke",
             &metadata::Signature {
-                flags: metadata::MethodCallAttributes::default(),
+                flags: metadata::MethodCallAttributes::HASTHIS,
                 return_type: ret,
                 types: params,
             },
@@ -1213,13 +1361,14 @@ impl Emitter<'_> {
         self.out.Field(
             "value__",
             &metadata::Type::I32,
-            metadata::FieldAttributes::Public
+            metadata::FieldAttributes(0x1)
                 | metadata::FieldAttributes::SpecialName
                 | metadata::FieldAttributes::RTSpecialName,
         );
 
         let mut values = Vec::new();
         flatten_enum_values(&value.values, &mut values);
+        let enum_type = metadata::Type::ValueName(self.type_name(&value.name));
         let mut next = 0i64;
         for value in values {
             let literal = value.value.unwrap_or(next);
@@ -1228,7 +1377,7 @@ impl Emitter<'_> {
                 .map_err(|_| format!("enum value `{}` does not fit in an Int32", value.name))?;
             let field = self.out.Field(
                 &value.name,
-                &metadata::Type::I32,
+                &enum_type,
                 metadata::FieldAttributes::Public
                     | metadata::FieldAttributes::Static
                     | metadata::FieldAttributes::Literal
@@ -1274,13 +1423,21 @@ impl Emitter<'_> {
     }
 
     fn declared_interface(&mut self, interface: &Interface) -> Result<(), String> {
+        let mut flags = metadata::TypeAttributes::Interface
+            | metadata::TypeAttributes::Abstract
+            | metadata::TypeAttributes::WindowsRuntime;
+        let exclusive = interface
+            .attrs
+            .iter()
+            .any(|attr| attribute_base_name(&attr.name).eq_ignore_ascii_case("exclusiveto"));
+        if !exclusive {
+            flags |= metadata::TypeAttributes::Public;
+        }
         let ty = self.out.TypeDef(
             self.namespace_name,
             &interface.name,
             writer::TypeDefOrRef::default(),
-            metadata::TypeAttributes::Interface
-                | metadata::TypeAttributes::Abstract
-                | metadata::TypeAttributes::WindowsRuntime,
+            flags,
         );
         let target = writer::HasAttribute::TypeDef(ty);
         let explicit_guid = explicit_guid(&interface.attrs)?;
@@ -1330,16 +1487,18 @@ impl Emitter<'_> {
                 )
             })
             .collect();
+        let source_file = self.source_file(&interface.name);
         match explicit_guid {
             Some((data1, data2, data3, data4)) => {
                 guid::emit(&mut self.out, target, data1, data2, data3, data4)
             }
-            None => guid::derive(
+            None => guid::derive_with_source(
                 &mut self.out,
                 target,
                 self.namespace_name,
                 &interface.name,
                 &refs,
+                source_file.as_deref(),
             ),
         }
         Ok(())
@@ -1358,6 +1517,10 @@ impl Emitter<'_> {
         let members = collected.all;
         let instance_members = collected.instance;
         let has_default_statics = !collected.statics.is_empty() || statics_interface_attr.is_some();
+        let has_default_interface_attr = class
+            .attrs
+            .iter()
+            .any(|attr| attribute_base_name(&attr.name).eq_ignore_ascii_case("default_interface"));
 
         let public_ctors: Vec<&Ctor> = class.ctors.iter().filter(|ctor| !ctor.protected).collect();
         let default_ctor = public_ctors.iter().any(|ctor| ctor.params.is_empty());
@@ -1546,7 +1709,13 @@ impl Emitter<'_> {
             self.interface(class, interface, false, &protected_members)?;
         }
         if !class.is_static && external_default.is_none() {
-            self.interface(class, &default_interface, false, &instance_members)?;
+            if !instance_members.is_empty()
+                || !class.ctors.is_empty()
+                || default_interface.guid.is_some()
+                || has_default_interface_attr
+            {
+                self.interface(class, &default_interface, false, &instance_members)?;
+            }
         }
         if let Some(interface) = &secondary_interface {
             self.interface(class, interface, false, &instance_members)?;
@@ -1622,7 +1791,7 @@ impl Emitter<'_> {
                     types,
                 },
                 ctor_flags,
-                method_impl_flags(),
+                method_impl_flags(ctor_flags),
             );
             for (index, param) in ctor.params.iter().enumerate() {
                 let flags = if param.out {
@@ -1638,7 +1807,13 @@ impl Emitter<'_> {
 
         let target = writer::HasAttribute::TypeDef(ty);
         self.attr_version(target);
-        self.attr_threading(target);
+        if class.is_static
+            || !class.ctors.is_empty()
+            || has_default_statics
+            || !collected.static_groups.is_empty()
+        {
+            self.attr_threading(target);
+        }
         self.attr_marshaling(target);
         if default_ctor && !composable {
             self.attr_activatable(target);
@@ -1666,17 +1841,24 @@ impl Emitter<'_> {
                     .InterfaceImpl(ty, &metadata::Type::ClassName(interface.type_name()));
             }
             // Default interface: `InterfaceImpl` plus the `Default` attribute.
-            let default_type = match &external_default {
-                Some(name) => metadata::Type::ClassName(name.clone()),
-                None => metadata::Type::ClassName(default_interface.type_name()),
-            };
-            let interface_impl = self.out.InterfaceImpl(ty, &default_type);
-            self.attr(
-                writer::HasAttribute::InterfaceImpl(interface_impl),
-                "Default",
-                &[],
-                vec![],
-            );
+            if external_default.is_some()
+                || !instance_members.is_empty()
+                || !class.ctors.is_empty()
+                || default_interface.guid.is_some()
+                || has_default_interface_attr
+            {
+                let default_type = match &external_default {
+                    Some(name) => metadata::Type::ClassName(name.clone()),
+                    None => metadata::Type::ClassName(default_interface.type_name()),
+                };
+                let interface_impl = self.out.InterfaceImpl(ty, &default_type);
+                self.attr(
+                    writer::HasAttribute::InterfaceImpl(interface_impl),
+                    "Default",
+                    &[],
+                    vec![],
+                );
+            }
             // Bases inherited by an external default interface.
             for name in &default_bases {
                 self.out
@@ -1720,10 +1902,34 @@ impl Emitter<'_> {
             }
         }
 
-        // Class-level member rows: instance members, then statics, then events.
         let mut first_property = None;
         let mut first_event = None;
-        for member in &members {
+        self.emit_ast_class_members(class, &members, &mut first_property, &mut first_event)?;
+        self.emit_implemented_interface_members(
+            class,
+            &external_default,
+            &default_bases,
+            &interface_closure,
+            &mut first_property,
+            &mut first_event,
+        )?;
+        if let Some(property) = first_property {
+            self.out.PropertyMap(ty, property);
+        }
+        if let Some(event) = first_event {
+            self.out.EventMap(ty, event);
+        }
+        Ok(())
+    }
+
+    fn emit_ast_class_members(
+        &mut self,
+        class: &Class,
+        members: &[&Member],
+        first_property: &mut Option<writer::Property>,
+        first_event: &mut Option<writer::Event>,
+    ) -> Result<(), String> {
+        for member in members {
             if let Member::Property {
                 attrs,
                 name,
@@ -1760,7 +1966,7 @@ impl Emitter<'_> {
                 first_property.get_or_insert(property);
             }
         }
-        for member in &members {
+        for member in members {
             if let Member::Property {
                 attrs,
                 name,
@@ -1792,13 +1998,13 @@ impl Emitter<'_> {
             }
         }
         let mut method_totals: HashMap<String, u32> = HashMap::new();
-        for member in &members {
+        for member in members {
             if let Member::Method { name, .. } = member {
                 *method_totals.entry(name.clone()).or_insert(0) += 1;
             }
         }
         let mut used_method_names: HashMap<String, u32> = HashMap::new();
-        for member in &members {
+        for member in members {
             match member {
                 Member::Method {
                     attrs,
@@ -1872,13 +2078,198 @@ impl Emitter<'_> {
                 _ => {}
             }
         }
-        if let Some(property) = first_property {
-            self.out.PropertyMap(ty, property);
+        Ok(())
+    }
+
+    fn emit_implemented_interface_members(
+        &mut self,
+        class: &Class,
+        external_default: &Option<metadata::TypeName>,
+        default_bases: &[metadata::TypeName],
+        interface_closure: &[metadata::TypeName],
+        first_property: &mut Option<writer::Property>,
+        first_event: &mut Option<writer::Event>,
+    ) -> Result<(), String> {
+        let mut interfaces = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut add = |name: &metadata::TypeName| {
+            let key = format!("{}.{}{:?}", name.namespace, name.name, name.generics);
+            if seen.insert(key) {
+                interfaces.push(name.clone());
+            }
+        };
+        if let Some(name) = external_default {
+            add(name);
         }
-        if let Some(event) = first_event {
-            self.out.EventMap(ty, event);
+        for name in default_bases {
+            add(name);
+        }
+        for name in interface_closure {
+            add(name);
+        }
+
+        let mut local_interfaces = Vec::new();
+        let mut external_interfaces = Vec::new();
+        for name in &interfaces {
+            if name.namespace == self.namespace_name {
+                if let Some(interface) = self
+                    .namespace
+                    .interfaces
+                    .iter()
+                    .find(|interface| interface.name == name.name)
+                {
+                    local_interfaces.push(interface.clone());
+                    continue;
+                }
+            }
+            external_interfaces.push(self.capture_external_interface(name)?);
+        }
+
+        for interface in &local_interfaces {
+            let members: Vec<&Member> = interface.members.iter().collect();
+            self.emit_ast_class_members(class, &members, first_property, first_event)?;
+        }
+        for interface in &external_interfaces {
+            self.emit_external_interface_members(interface, first_property, first_event)?;
         }
         Ok(())
+    }
+
+    fn capture_external_interface(
+        &self,
+        name: &metadata::TypeName,
+    ) -> Result<ExternalInterface, String> {
+        let def = self
+            .index
+            .get(&name.namespace, metadata::trim_tick(&name.name))
+            .next()
+            .ok_or_else(|| {
+                format!(
+                    "interface `{}.{}` is not in the reference metadata",
+                    name.namespace, name.name
+                )
+            })?;
+        let generics = name.generics.clone();
+        let mut result = ExternalInterface::default();
+        for property in def.properties() {
+            result.properties.push(RefProperty {
+                name: property.name().to_string(),
+                ty: property.ty(&generics),
+                getter: property.getter().map(|method| method.name().to_string()),
+                setter: property.setter().map(|method| method.name().to_string()),
+            });
+        }
+        for event in def.events() {
+            result.events.push(RefEvent {
+                name: event.name().to_string(),
+                ty: event.ty(&generics),
+                adder: event.adder().map(|method| method.name().to_string()),
+                remover: event.remover().map(|method| method.name().to_string()),
+            });
+        }
+        for method in def.methods() {
+            let signature = method.signature(&generics);
+            let params = method
+                .params_by_sequence(signature.types.len())
+                .ok()
+                .map(|map| {
+                    (0..signature.types.len())
+                        .map(|index| {
+                            let param = map.params().get(index).and_then(|param| *param);
+                            let (name, flags) = match param {
+                                Some(param) => (param.name().to_string(), param.flags()),
+                                None => (String::new(), metadata::ParamAttributes::default()),
+                            };
+                            RefParam { name, flags }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            result.methods.push(RefMethod {
+                name: method.name().to_string(),
+                signature,
+                flags: method.flags(),
+                attrs: ref_attributes(&method),
+                params,
+            });
+        }
+        Ok(result)
+    }
+
+    fn emit_external_interface_members(
+        &mut self,
+        interface: &ExternalInterface,
+        first_property: &mut Option<writer::Property>,
+        first_event: &mut Option<writer::Event>,
+    ) -> Result<(), String> {
+        let mut methods = HashMap::new();
+        for method in &interface.methods {
+            let flags = if method
+                .flags
+                .contains(metadata::MethodAttributes::SpecialName)
+            {
+                class_member_flags()
+            } else {
+                instance_method_flags()
+            };
+            let row = self.out.MethodDef(
+                &method.name,
+                &method.signature,
+                flags,
+                metadata::MethodImplAttributes::Runtime,
+            );
+            for (index, param) in method.params.iter().enumerate() {
+                self.out.Param(&param.name, (index + 1) as u16, param.flags);
+            }
+            self.copy_ref_attributes(writer::HasAttribute::MethodDef(row), &method.attrs);
+            methods.insert(method.name.clone(), row);
+        }
+        for property in &interface.properties {
+            let row = self.out.Property(&property.name, &property.ty);
+            first_property.get_or_insert(row);
+            if let Some(name) = &property.getter {
+                if let Some(&method) = methods.get(name) {
+                    self.out
+                        .MethodSemantics(0x0002, method, writer::HasSemantics::Property(row));
+                }
+            }
+            if let Some(name) = &property.setter {
+                if let Some(&method) = methods.get(name) {
+                    self.out
+                        .MethodSemantics(0x0001, method, writer::HasSemantics::Property(row));
+                }
+            }
+        }
+        for event in &interface.events {
+            let row = self.out.Event(&event.name, &event.ty);
+            first_event.get_or_insert(row);
+            if let Some(name) = &event.adder {
+                if let Some(&method) = methods.get(name) {
+                    self.out
+                        .MethodSemantics(0x0008, method, writer::HasSemantics::Event(row));
+                }
+            }
+            if let Some(name) = &event.remover {
+                if let Some(&method) = methods.get(name) {
+                    self.out
+                        .MethodSemantics(0x0010, method, writer::HasSemantics::Event(row));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_ref_attributes(&mut self, target: writer::HasAttribute, attrs: &[RefAttribute]) {
+        for attr in attrs {
+            let typeref = self.out.TypeRef(&attr.namespace, &attr.name);
+            let ctor = self.out.MemberRef(
+                ".ctor",
+                &attr.signature,
+                writer::MemberRefParent::TypeRef(typeref),
+            );
+            self.out
+                .Attribute(target, writer::AttributeType::MemberRef(ctor), &attr.values);
+        }
     }
 
     fn interface(
@@ -1895,6 +2286,9 @@ impl Emitter<'_> {
         let target = writer::HasAttribute::TypeDef(ty);
         self.attr_version(target);
         self.attr_exclusive_to(target, &class.name);
+        if has_webhosthidden(&class.attrs) {
+            self.attr(target, "WebHostHidden", &[], vec![]);
+        }
 
         let selected: Vec<&Member> = members
             .iter()
@@ -1915,11 +2309,19 @@ impl Emitter<'_> {
                 )
             })
             .collect();
+        let source_file = self.source_file(&class.name);
         match spec.guid {
             Some((data1, data2, data3, data4)) => {
                 guid::emit(&mut self.out, target, data1, data2, data3, data4)
             }
-            None => guid::derive(&mut self.out, target, &spec.namespace, &spec.name, &refs),
+            None => guid::derive_with_source(
+                &mut self.out,
+                target,
+                &spec.namespace,
+                &spec.name,
+                &refs,
+                source_file.as_deref(),
+            ),
         }
         Ok(())
     }
@@ -1961,11 +2363,7 @@ impl Emitter<'_> {
                         return Err(format!("static property `{name}` cannot be protected"));
                     }
                     let member_ty = self.resolve(member_ty)?;
-                    let flags = if *protected {
-                        interface_protected_property_flags()
-                    } else {
-                        interface_member_flags()
-                    };
+                    let flags = interface_member_flags();
                     let property = self.property(
                         name,
                         &member_ty,
@@ -2012,11 +2410,7 @@ impl Emitter<'_> {
                     if *protected && statics {
                         return Err(format!("static method `{name}` cannot be protected"));
                     }
-                    let flags = if *protected {
-                        interface_protected_method_flags()
-                    } else {
-                        interface_method_flags()
-                    };
+                    let flags = interface_method_flags();
                     let count = used_method_names.entry(name.clone()).or_insert(0);
                     *count += 1;
                     let overloaded = method_totals.get(name).copied().unwrap_or(0) > 1;
@@ -2118,6 +2512,9 @@ impl Emitter<'_> {
         let target = writer::HasAttribute::TypeDef(ty);
         self.attr_version(target);
         self.attr_exclusive_to(target, &class.name);
+        if has_webhosthidden(&class.attrs) {
+            self.attr(target, "WebHostHidden", &[], vec![]);
+        }
 
         let returns = metadata::Type::ClassName(self.type_name(&class.name));
         let mut methods = Vec::new();
@@ -2160,7 +2557,7 @@ impl Emitter<'_> {
                     types: param_types.clone(),
                 },
                 interface_method_flags(),
-                method_impl_flags(),
+                method_impl_flags(interface_method_flags()),
             );
             for (index, name) in param_names.iter().enumerate() {
                 // Sequence 0 is the return value row; the ABI parameters follow.
@@ -2197,11 +2594,19 @@ impl Emitter<'_> {
                 )
             })
             .collect();
+        let source_file = self.source_file(&class.name);
         match spec.guid {
             Some((data1, data2, data3, data4)) => {
                 guid::emit(&mut self.out, target, data1, data2, data3, data4)
             }
-            None => guid::derive(&mut self.out, target, &spec.namespace, &spec.name, &refs),
+            None => guid::derive_with_source(
+                &mut self.out,
+                target,
+                &spec.namespace,
+                &spec.name,
+                &refs,
+                source_file.as_deref(),
+            ),
         }
         Ok(())
     }
@@ -2557,9 +2962,12 @@ fn is_static(member: &Member) -> bool {
     }
 }
 
-fn method_impl_flags() -> metadata::MethodImplAttributes {
-    // Runtime | InternalCall, as midlrt writes for WinRT methods.
-    metadata::MethodImplAttributes(0x1003)
+fn method_impl_flags(flags: metadata::MethodAttributes) -> metadata::MethodImplAttributes {
+    if flags.contains(metadata::MethodAttributes::Abstract) {
+        metadata::MethodImplAttributes(0)
+    } else {
+        metadata::MethodImplAttributes::Runtime
+    }
 }
 
 fn interface_method_flags() -> metadata::MethodAttributes {
@@ -2579,24 +2987,6 @@ fn interface_member_flags() -> metadata::MethodAttributes {
         | metadata::MethodAttributes::NewSlot
         | metadata::MethodAttributes::Abstract
         | metadata::MethodAttributes::SpecialName
-}
-
-fn interface_protected_property_flags() -> metadata::MethodAttributes {
-    metadata::MethodAttributes(0x4)
-        | metadata::MethodAttributes::Virtual
-        | metadata::MethodAttributes::HideBySig
-        | metadata::MethodAttributes::NewSlot
-        | metadata::MethodAttributes::Abstract
-        | metadata::MethodAttributes::SpecialName
-}
-
-fn interface_protected_method_flags() -> metadata::MethodAttributes {
-    // `Family` (0x4) is not exposed as a constant by windows-metadata.
-    metadata::MethodAttributes(0x4)
-        | metadata::MethodAttributes::Virtual
-        | metadata::MethodAttributes::HideBySig
-        | metadata::MethodAttributes::NewSlot
-        | metadata::MethodAttributes::Abstract
 }
 
 fn class_member_flags() -> metadata::MethodAttributes {
@@ -2669,4 +3059,10 @@ fn is_noexcept(attrs: &[Attribute]) -> bool {
     attrs
         .iter()
         .any(|attr| attr.name.eq_ignore_ascii_case("noexcept"))
+}
+
+fn has_webhosthidden(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|attr| attribute_base_name(&attr.name).eq_ignore_ascii_case("webhosthidden"))
 }

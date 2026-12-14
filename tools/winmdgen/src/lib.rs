@@ -67,12 +67,12 @@ pub fn generate_many_with_docs(
     docs_path: Option<&Path>,
     docs_options: &docs::DocOptions,
 ) -> Result<(), String> {
-    let idl = load_component(idl_paths)?;
+    let (idl, sources) = load_component(idl_paths)?;
     let label = idl_paths
         .first()
         .map(PathBuf::as_path)
         .unwrap_or_else(|| Path::new("<inputs>"));
-    emit::generate_from_idl(&idl, label, output_path, references)?;
+    emit::generate_from_idl_with_sources(&idl, label, output_path, references, &sources)?;
     if let Some(docs_path) = docs_path {
         let mut options = docs_options.clone();
         if options.assembly_name.is_none() {
@@ -86,13 +86,41 @@ pub fn generate_many_with_docs(
     Ok(())
 }
 
-fn load_component(idl_paths: &[PathBuf]) -> Result<idl::Idl, String> {
+fn load_component(
+    idl_paths: &[PathBuf],
+) -> Result<(idl::Idl, HashMap<(String, String), String>), String> {
     let mut namespaces = Vec::new();
+    let mut sources = HashMap::new();
     for idl_path in idl_paths {
         let source = std::fs::read_to_string(idl_path)
             .map_err(|error| format!("cannot read `{}`: {error}", idl_path.display()))?;
         let idl =
             idl::parse(&source).map_err(|error| format!("{}: {error}", idl_path.display()))?;
+        let file_name = idl_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_string();
+        for namespace in &idl.namespaces {
+            for class in &namespace.classes {
+                sources.insert(
+                    (namespace.name.clone(), class.name.clone()),
+                    file_name.clone(),
+                );
+            }
+            for interface in &namespace.interfaces {
+                sources.insert(
+                    (namespace.name.clone(), interface.name.clone()),
+                    file_name.clone(),
+                );
+            }
+            for delegate in &namespace.delegates {
+                sources.insert(
+                    (namespace.name.clone(), delegate.name.clone()),
+                    file_name.clone(),
+                );
+            }
+        }
         namespaces.extend(idl.namespaces);
     }
     let mut idl = idl::Idl {
@@ -100,7 +128,7 @@ fn load_component(idl_paths: &[PathBuf]) -> Result<idl::Idl, String> {
         namespaces: merge_namespaces(namespaces),
     };
     clear_imports(&mut idl.namespaces);
-    Ok(idl)
+    Ok((idl, sources))
 }
 
 fn clear_imports(namespaces: &mut [idl::Namespace]) {
@@ -116,7 +144,7 @@ pub fn generate_docs(
     output_path: &Path,
     docs_options: &docs::DocOptions,
 ) -> Result<(), String> {
-    let idl = load_component(idl_paths)?;
+    let (idl, _) = load_component(idl_paths)?;
     let mut options = docs_options.clone();
     if options.assembly_name.is_none() {
         options.assembly_name = output_path

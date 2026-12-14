@@ -377,3 +377,28 @@ fn matches_midlrt_event_and_factory_guids() {
         "{factory_string}"
     );
 }
+
+#[test]
+fn matches_midlrt_guid_parameter_seed_naming() {
+    let guid_type = value("System", "Guid");
+    let params = [guid_type, Type::String];
+    let out_flags = [false, false];
+    let return_type = class("XamlToolkit.WinUI.Controls", "RichSuggestToken");
+    let methods: Vec<winmdgen::guid::WinrtMethod<'_>> =
+        vec![("CreateInstance", &params, &out_flags, &return_type, false)];
+    let interface_string = winmdgen::guid::winrt_interface_string_with_source(
+        "XamlToolkit.WinUI.Controls",
+        "IRichSuggestTokenFactory",
+        &methods,
+        Some("RichSuggestToken.idl"),
+    );
+    let (d1, d2, d3, d4) = winmdgen::guid::guid_from_interface_string(&interface_string);
+    assert_eq!(
+        format!(
+            "{d1:08x}-{d2:04x}-{d3:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            d4[0], d4[1], d4[2], d4[3], d4[4], d4[5], d4[6], d4[7]
+        ),
+        "6dd29af1-e210-5c19-997f-44df89c58cdf",
+        "{interface_string}"
+    );
+}

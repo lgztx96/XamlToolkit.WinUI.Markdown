@@ -519,3 +519,96 @@ fn rejects_duplicate_declarations() {
     .expect_err("duplicate runtimeclass names must be rejected");
     assert!(error.contains("declared more than once"), "{error}");
 }
+
+#[test]
+fn emits_midlrt_compatible_class_and_member_metadata() {
+    let source = r#"
+        namespace Test
+        {
+            interface IThing
+            {
+                String Label;
+                void Get(out Int32 value);
+            }
+
+            enum Color
+            {
+                Red,
+            }
+
+            delegate void Changed(Int32 value);
+
+            runtimeclass Widget : IThing
+            {
+                Widget();
+                static Int32 Count { get; }
+                void Set(Int32 value, out String text);
+            }
+        }
+    "#;
+    let (dir, winmd) = generate(source).unwrap_or_else(|error| panic!("{error}"));
+    let index = Index::new(vec![File::read(&winmd).unwrap()]);
+
+    let thing = index.get("Test", "IThing").next().expect("IThing");
+    assert_eq!(thing.flags().0 & 0x1, 0x1, "standalone interface is public");
+    let get = thing.methods().find(|m| m.name() == "Get").expect("Get");
+    assert_eq!(
+        get.impl_flags().0,
+        0,
+        "interface methods have no impl flags"
+    );
+    assert!(matches!(
+        get.signature(&[]).types.as_slice(),
+        [Type::RefMut(inner)] if **inner == Type::I32
+    ));
+
+    let widget = index.get("Test", "Widget").next().expect("Widget");
+    assert!(widget.methods().any(|m| m.name() == "Get"));
+    assert!(widget.methods().any(|m| m.name() == "get_Label"));
+    let set = widget.methods().find(|m| m.name() == "Set").expect("Set");
+    assert_eq!(
+        set.impl_flags().0,
+        3,
+        "class methods use runtime impl flags"
+    );
+    assert!(matches!(
+        set.signature(&[]).types.as_slice(),
+        [Type::I32, Type::RefMut(inner)] if **inner == Type::String
+    ));
+
+    let default = index.get("Test", "IWidget").next().expect("IWidget");
+    assert_eq!(default.category(), TypeCategory::Interface);
+
+    let color = index.get("Test", "Color").next().expect("Color");
+    let red = color.fields().find(|f| f.name() == "Red").expect("Red");
+    assert_eq!(
+        red.ty(),
+        Type::ValueName(windows_metadata::TypeName::named("Test", "Color"))
+    );
+    let value = color
+        .fields()
+        .find(|f| f.name() == "value__")
+        .expect("value__");
+    assert_eq!(value.flags().0, 0x601);
+
+    let changed = index.get("Test", "Changed").next().expect("Changed");
+    let ctor = changed
+        .methods()
+        .find(|m| m.name() == ".ctor")
+        .expect(".ctor");
+    assert_eq!(
+        ctor.signature(&[]).flags,
+        windows_metadata::MethodCallAttributes::HASTHIS
+    );
+    assert_eq!(ctor.impl_flags().0, 3);
+    let invoke = changed
+        .methods()
+        .find(|m| m.name() == "Invoke")
+        .expect("Invoke");
+    assert_eq!(
+        invoke.signature(&[]).flags,
+        windows_metadata::MethodCallAttributes::HASTHIS
+    );
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
