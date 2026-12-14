@@ -39,16 +39,137 @@ pub type GuidMethod<'a> = (
     &'a metadata::Type,
 );
 
+/// A WinRT method for MIDLRT's ABI-shaped interface string.
+pub type WinrtMethod<'a> = (
+    &'a str,
+    &'a [metadata::Type],
+    &'a [bool],
+    &'a metadata::Type,
+    bool,
+);
+
 pub fn derive(
     output: &mut writer::File,
     target: writer::HasAttribute,
     namespace: &str,
     name: &str,
-    methods: &[GuidMethod<'_>],
+    methods: &[WinrtMethod<'_>],
 ) {
-    let interface_string = build_interface_string(namespace, name, methods);
+    let interface_string = winrt_interface_string(namespace, name, methods);
     let (data1, data2, data3, data4) = guid_from_interface_string(&interface_string);
     emit(output, target, data1, data2, data3, data4);
+}
+
+pub fn winrt_interface_string(namespace: &str, name: &str, methods: &[WinrtMethod<'_>]) -> String {
+    let mut result = format!("{namespace}.{name}:");
+    for &(method_name, params, out_flags, return_type, event_remove) in methods {
+        let mut types = Vec::new();
+        if event_remove {
+            types.push("EventRegistrationToken".to_string());
+        } else {
+            for (index, ty) in params.iter().enumerate() {
+                winrt_parameter(
+                    &mut types,
+                    ty,
+                    out_flags.get(index).copied().unwrap_or(false),
+                );
+            }
+            if *return_type != metadata::Type::Void {
+                winrt_parameter(&mut types, return_type, true);
+            }
+        }
+        result.push_str(&format!("HRESULT {method_name}({});", types.join(",")));
+    }
+    result
+}
+
+fn winrt_parameter(types: &mut Vec<String>, ty: &metadata::Type, output: bool) {
+    match ty {
+        metadata::Type::RefMut(inner) | metadata::Type::RefConst(inner) => {
+            types.push(winrt_abi_type(inner, 1));
+        }
+        metadata::Type::Array(inner) => {
+            types.push(if output { "UInt32*" } else { "UInt32" }.to_string());
+            types.push(winrt_abi_type(inner, if output { 2 } else { 1 }));
+        }
+        _ => types.push(winrt_abi_type(ty, usize::from(output))),
+    }
+}
+
+fn winrt_abi_type(ty: &metadata::Type, extra: usize) -> String {
+    use metadata::Type;
+    let stars = |count: usize| "*".repeat(count);
+    match ty {
+        Type::Void => String::new(),
+        Type::Object => format!("Object{}", stars(1 + extra)),
+        Type::ClassName(_) => format!("{}{}", winrt_type_name(ty), stars(1 + extra)),
+        Type::Generic(name, _) => format!("{name}{}", stars(extra)),
+        Type::ValueName(_) => format!("{}{}", winrt_type_name(ty), stars(extra)),
+        Type::RefMut(inner) => winrt_abi_type(inner, 1 + extra),
+        Type::RefConst(inner) => winrt_abi_type(inner, 1 + extra),
+        Type::PtrMut(inner, depth) => winrt_abi_type(inner, depth + extra),
+        Type::PtrConst(_, depth) => {
+            format!("{}{}", winrt_type_name(ty), "&".repeat(depth + extra))
+        }
+        Type::Ptr64(inner, _) => winrt_abi_type(inner, 1 + extra),
+        Type::Array(inner) => format!("UInt32,{}", winrt_abi_type(inner, 1 + extra)),
+        Type::ArrayFixed(inner, count) => {
+            format!("ArrayFixed({},{count},{extra})", winrt_type_name(inner))
+        }
+        _ => format!("{}{}", winrt_type_name(ty), stars(extra)),
+    }
+}
+
+fn winrt_type_name(ty: &metadata::Type) -> String {
+    use metadata::Type;
+    match ty {
+        Type::Bool => "Boolean".to_string(),
+        Type::Char => "Char16".to_string(),
+        Type::I8 => "Int8".to_string(),
+        Type::U8 => "UInt8".to_string(),
+        Type::I16 => "Int16".to_string(),
+        Type::U16 => "UInt16".to_string(),
+        Type::I32 => "Int32".to_string(),
+        Type::U32 => "UInt32".to_string(),
+        Type::I64 => "Int64".to_string(),
+        Type::U64 => "UInt64".to_string(),
+        Type::F32 => "Single".to_string(),
+        Type::F64 => "Double".to_string(),
+        Type::ISize => "IntPtr".to_string(),
+        Type::USize => "UIntPtr".to_string(),
+        Type::String => "String".to_string(),
+        Type::Object => "Object".to_string(),
+        Type::Generic(name, _) => name.clone(),
+        Type::ClassName(name) | Type::ValueName(name) => {
+            let mut result = format!("{}.{}", name.namespace, name.name);
+            if !name.generics.is_empty() {
+                result = format!(
+                    "{}.{}`{}",
+                    name.namespace,
+                    metadata::trim_tick(&name.name),
+                    name.generics.len()
+                );
+                let args: Vec<String> = name.generics.iter().map(winrt_type_name).collect();
+                result.push_str(&format!("<{}>", args.join(", ")));
+            }
+            result
+        }
+        Type::PtrMut(inner, depth) => {
+            format!("{}{}", winrt_type_name(inner), "*".repeat(*depth))
+        }
+        Type::PtrConst(inner, depth) => {
+            format!("{}{}", winrt_type_name(inner), "&".repeat(*depth))
+        }
+        Type::Ptr64(inner, _) => format!("{}*", winrt_type_name(inner)),
+        Type::RefMut(inner) => format!("{}*", winrt_type_name(inner)),
+        Type::RefConst(inner) => format!("{}&", winrt_type_name(inner)),
+        Type::Array(inner) => format!("Array({})", winrt_type_name(inner)),
+        Type::ArrayFixed(inner, count) => {
+            format!("ArrayFixed({},{count})", winrt_type_name(inner))
+        }
+        Type::FnPtr(_) => "Void".to_string(),
+        Type::Void => String::new(),
+    }
 }
 
 pub fn guid_from_interface_string(interface_string: &str) -> GuidValue {

@@ -57,12 +57,36 @@ pub fn generate_with_docs(
     Ok(())
 }
 
-/// Writes one documentation XML for several IDL files of the same component.
-pub fn generate_docs(
+/// Compiles several IDL files into one metadata assembly.  Imports are ignored
+/// because every referenced local type is supplied by the other input files and
+/// external types come from the reference winmds.
+pub fn generate_many_with_docs(
     idl_paths: &[PathBuf],
     output_path: &Path,
+    references: &[PathBuf],
+    docs_path: Option<&Path>,
     docs_options: &docs::DocOptions,
 ) -> Result<(), String> {
+    let idl = load_component(idl_paths)?;
+    let label = idl_paths
+        .first()
+        .map(PathBuf::as_path)
+        .unwrap_or_else(|| Path::new("<inputs>"));
+    emit::generate_from_idl(&idl, label, output_path, references)?;
+    if let Some(docs_path) = docs_path {
+        let mut options = docs_options.clone();
+        if options.assembly_name.is_none() {
+            options.assembly_name = output_path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_owned);
+        }
+        docs::write(&idl, docs_path, &options)?;
+    }
+    Ok(())
+}
+
+fn load_component(idl_paths: &[PathBuf]) -> Result<idl::Idl, String> {
     let mut namespaces = Vec::new();
     for idl_path in idl_paths {
         let source = std::fs::read_to_string(idl_path)
@@ -71,10 +95,28 @@ pub fn generate_docs(
             idl::parse(&source).map_err(|error| format!("{}: {error}", idl_path.display()))?;
         namespaces.extend(idl.namespaces);
     }
-    let idl = idl::Idl {
+    let mut idl = idl::Idl {
         imports: Vec::new(),
         namespaces: merge_namespaces(namespaces),
     };
+    clear_imports(&mut idl.namespaces);
+    Ok(idl)
+}
+
+fn clear_imports(namespaces: &mut [idl::Namespace]) {
+    for namespace in namespaces {
+        namespace.imports.clear();
+        clear_imports(&mut namespace.namespaces);
+    }
+}
+
+/// Writes one documentation XML for several IDL files of the same component.
+pub fn generate_docs(
+    idl_paths: &[PathBuf],
+    output_path: &Path,
+    docs_options: &docs::DocOptions,
+) -> Result<(), String> {
+    let idl = load_component(idl_paths)?;
     let mut options = docs_options.clone();
     if options.assembly_name.is_none() {
         options.assembly_name = output_path

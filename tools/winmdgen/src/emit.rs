@@ -38,27 +38,33 @@ pub fn generate_from_idl(
     output_path: &Path,
     references: &[PathBuf],
 ) -> Result<(), String> {
-    if idl.namespaces.len() != 1 {
+    if idl.namespaces.is_empty() {
         return Err(format!(
-            "{}: the IDL must declare exactly one namespace (found {})",
-            idl_path.display(),
-            idl.namespaces.len()
-        ));
-    }
-    let namespace = &idl.namespaces[0];
-    if let Some(import) = idl.imports.first().or_else(|| namespace.imports.first()) {
-        return Err(format!(
-            "{}: `import \"{import}\"` is not resolved; winmdgen compiles a single IDL file, so give the referenced metadata as a reference winmd instead",
+            "{}: the IDL declares no namespace",
             idl_path.display()
         ));
     }
-    if !namespace.namespaces.is_empty() {
+    if let Some(import) = idl.imports.first() {
         return Err(format!(
-            "{}: nested namespace declarations are not supported; use a dotted namespace name (`namespace {}.{}`) instead",
-            idl_path.display(),
-            namespace.name,
-            namespace.namespaces[0].name
+            "{}: `import \"{import}\"` is not resolved; give the referenced metadata as a reference winmd instead",
+            idl_path.display()
         ));
+    }
+    for namespace in &idl.namespaces {
+        if let Some(import) = namespace.imports.first() {
+            return Err(format!(
+                "{}: `import \"{import}\"` is not resolved; give the referenced metadata as a reference winmd instead",
+                idl_path.display()
+            ));
+        }
+        if !namespace.namespaces.is_empty() {
+            return Err(format!(
+                "{}: nested namespace declarations are not supported; use a dotted namespace name (`namespace {}.{}`) instead",
+                idl_path.display(),
+                namespace.name,
+                namespace.namespaces[0].name
+            ));
+        }
     }
     let assembly = output_path
         .file_stem()
@@ -67,7 +73,7 @@ pub fn generate_from_idl(
         .to_string();
 
     let files = read_files(references)?;
-    let index = Index::new(files);
+    let mut index = Index::new(files);
     let files = read_files(references)?;
     let mut out = writer::File::new(&assembly);
     out.set_reference(Index::new(files));
@@ -80,21 +86,50 @@ pub fn generate_from_idl(
         .unwrap_or_else(|| format!("{assembly}.winmd"));
     out.module_name(&module);
 
-    let mut emitter = Emitter {
-        out,
-        namespace,
-        namespace_name: &namespace.name,
-        index,
-        typedefs: namespace
-            .typedefs
-            .iter()
-            .map(|typedef| (typedef.name.as_str(), &typedef.ty))
-            .collect(),
-    };
-    emitter.emit()?;
+    let local_types = local_type_map(idl);
+    for namespace in &idl.namespaces {
+        let mut emitter = Emitter {
+            out,
+            namespace,
+            namespace_name: &namespace.name,
+            index,
+            typedefs: namespace
+                .typedefs
+                .iter()
+                .map(|typedef| (typedef.name.as_str(), &typedef.ty))
+                .collect(),
+            local_types: &local_types,
+        };
+        emitter.emit()?;
+        out = emitter.out;
+        index = emitter.index;
+    }
 
-    std::fs::write(output_path, emitter.out.into_stream())
+    std::fs::write(output_path, out.into_stream())
         .map_err(|error| format!("cannot write `{}`: {error}", output_path.display()))
+}
+
+fn local_type_map(idl: &idl::Idl) -> HashMap<String, HashMap<String, TypeCategory>> {
+    let mut map: HashMap<String, HashMap<String, TypeCategory>> = HashMap::new();
+    for namespace in &idl.namespaces {
+        let entry = map.entry(namespace.name.clone()).or_default();
+        for interface in &namespace.interfaces {
+            entry.insert(interface.name.clone(), TypeCategory::Interface);
+        }
+        for class in &namespace.classes {
+            entry.insert(class.name.clone(), TypeCategory::Class);
+        }
+        for delegate in &namespace.delegates {
+            entry.insert(delegate.name.clone(), TypeCategory::Delegate);
+        }
+        for structure in &namespace.structs {
+            entry.insert(structure.name.clone(), TypeCategory::Struct);
+        }
+        for enumeration in &namespace.enums {
+            entry.insert(enumeration.name.clone(), TypeCategory::Enum);
+        }
+    }
+    map
 }
 
 fn read_files(paths: &[PathBuf]) -> Result<Vec<metadata::reader::File>, String> {
@@ -113,10 +148,11 @@ struct Emitter<'a> {
     namespace_name: &'a str,
     index: Index,
     typedefs: HashMap<&'a str, &'a TypeSpec>,
+    local_types: &'a HashMap<String, HashMap<String, TypeCategory>>,
 }
 
 /// The signature-relevant part of a method, kept for GUID derivation.
-type GuidMethod = (String, Vec<metadata::Type>, Vec<bool>, metadata::Type);
+type GuidMethod = (String, Vec<metadata::Type>, Vec<bool>, metadata::Type, bool);
 
 impl Emitter<'_> {
     fn emit(&mut self) -> Result<(), String> {
@@ -251,27 +287,18 @@ impl Emitter<'_> {
         }
 
         let (namespace, name) = self.split_name(&spec.name);
-        if namespace == self.namespace_name {
-            if !generics.is_empty() {
-                return Err(format!(
-                    "`{}` is a local generic type; generic WinRT types are not emitted yet",
-                    spec.name
-                ));
+        if let Some(category) = self.local_category_in(&namespace, &name) {
+            if matches!(category, TypeCategory::Class) && !generics.is_empty() {
+                return Err(format!("generic class `{}` is not supported", spec.name));
             }
             let type_name = metadata::TypeName {
                 namespace,
-                name: name.clone(),
+                name,
                 generics,
             };
-            return Ok(match self.local_category(&name) {
-                Some(TypeCategory::Struct | TypeCategory::Enum) => Type::ValueName(type_name),
-                Some(_) => Type::ClassName(type_name),
-                None => {
-                    return Err(format!(
-                        "type `{}` is not declared in namespace `{}`",
-                        spec.name, self.namespace_name
-                    ))
-                }
+            return Ok(match category {
+                TypeCategory::Struct | TypeCategory::Enum => Type::ValueName(type_name),
+                _ => Type::ClassName(type_name),
             });
         }
 
@@ -297,11 +324,8 @@ impl Emitter<'_> {
         &self,
         spec: &TypeSpec,
     ) -> Result<(metadata::TypeName, TypeCategory), String> {
-        if spec.array || !spec.generics.is_empty() {
-            return Err(format!(
-                "`{}` is not a non-generic class or interface",
-                spec.name
-            ));
+        if spec.array {
+            return Err(format!("`{}` is not a class or interface", spec.name));
         }
         if let Some(underlying) = self.typedef(&spec.name) {
             return self.resolve_category(underlying);
@@ -313,21 +337,28 @@ impl Emitter<'_> {
             ));
         }
         let (namespace, name) = self.split_name(&spec.name);
-        let category = if namespace == self.namespace_name {
-            self.local_category(&name)
-                .ok_or_else(|| format!("type `{}` is not declared", spec.name))?
-        } else {
-            self.index
+        let category = match self.local_category_in(&namespace, &name) {
+            Some(category) => category,
+            None => self
+                .index
                 .get(&namespace, &name)
                 .next()
                 .map(|def| def.category())
-                .ok_or_else(|| format!("type `{}` is not in the reference metadata", spec.name))?
+                .ok_or_else(|| format!("type `{}` is not in the reference metadata", spec.name))?,
         };
+        let generics = spec
+            .generics
+            .iter()
+            .map(|generic| self.resolve(generic))
+            .collect::<Result<Vec<_>, _>>()?;
+        if matches!(category, TypeCategory::Class) && !generics.is_empty() {
+            return Err(format!("generic class `{}` is not supported", spec.name));
+        }
         Ok((
             metadata::TypeName {
                 namespace,
                 name,
-                generics: Vec::new(),
+                generics,
             },
             category,
         ))
@@ -336,7 +367,26 @@ impl Emitter<'_> {
     fn split_name(&self, name: &str) -> (String, String) {
         match name.rsplit_once('.') {
             Some((namespace, name)) => (namespace.to_string(), name.to_string()),
-            None => (self.namespace_name.to_string(), name.to_string()),
+            None => {
+                // MIDL resolves a handful of unqualified generic contracts from
+                // the platform namespaces; IDLs routinely rely on that.
+                let namespace = match name {
+                    "IVector" | "IVectorView" | "IMap" | "IMapView" | "IIterable" | "IIterator"
+                    | "IKeyValuePair" | "IObservableVector" | "IObservableMap" => {
+                        Some("Windows.Foundation.Collections")
+                    }
+                    "IAsyncOperation"
+                    | "IAsyncOperationWithProgress"
+                    | "IAsyncAction"
+                    | "IAsyncActionWithProgress"
+                    | "IReference" => Some("Windows.Foundation"),
+                    _ => None,
+                };
+                match namespace {
+                    Some(namespace) => (namespace.to_string(), name.to_string()),
+                    None => (self.namespace_name.to_string(), name.to_string()),
+                }
+            }
         }
     }
 
@@ -348,7 +398,14 @@ impl Emitter<'_> {
         if local.contains('.') {
             return None;
         }
-        self.typedefs.get(local).copied()
+        self.typedefs.get(local).cloned()
+    }
+
+    fn local_category_in(&self, namespace: &str, name: &str) -> Option<TypeCategory> {
+        self.local_types
+            .get(namespace)
+            .and_then(|types| types.get(name))
+            .cloned()
     }
 
     fn local_category(&self, name: &str) -> Option<TypeCategory> {
@@ -499,6 +556,26 @@ impl Emitter<'_> {
         );
     }
 
+    fn attr_composable(&mut self, target: writer::HasAttribute, factory: &metadata::TypeName) {
+        let composition =
+            metadata::Type::value_named("Windows.Foundation.Metadata", "CompositionType");
+        if let metadata::Type::ValueName(tn) = &composition {
+            self.attr(
+                target,
+                "Composable",
+                &[self.system_type(), composition.clone(), metadata::Type::U32],
+                vec![
+                    (String::new(), metadata::Value::TypeName(factory.clone())),
+                    (
+                        String::new(),
+                        metadata::Value::EnumValue(tn.clone(), Box::new(metadata::Value::I32(2))),
+                    ),
+                    (String::new(), metadata::Value::U32(VERSION)),
+                ],
+            );
+        }
+    }
+
     fn attr_statics(&mut self, target: writer::HasAttribute, statics: &metadata::TypeName) {
         self.attr(
             target,
@@ -544,6 +621,27 @@ impl Emitter<'_> {
         if is_metadata_control_attribute(attr) {
             return Ok(());
         }
+        if attr.name.eq_ignore_ascii_case("protected") {
+            if !attr.positional.is_empty() || !attr.named.is_empty() {
+                return Err("`protected` takes no arguments".to_string());
+            }
+            let typeref = self
+                .out
+                .TypeRef("Windows.Foundation.Metadata", "ProtectedAttribute");
+            let signature = metadata::Signature {
+                flags: metadata::MethodCallAttributes::HASTHIS,
+                return_type: metadata::Type::Void,
+                types: Vec::new(),
+            };
+            let ctor = self.out.MemberRef(
+                ".ctor",
+                &signature,
+                writer::MemberRefParent::TypeRef(typeref),
+            );
+            self.out
+                .Attribute(target, writer::AttributeType::MemberRef(ctor), &[]);
+            return Ok(());
+        }
         let (namespace, name, candidates, fields) = {
             let def = self.find_attribute(&attr.name).ok_or_else(|| {
                 format!("attribute `{}` is not in the reference metadata", attr.name)
@@ -566,6 +664,51 @@ impl Emitter<'_> {
             }
             (namespace, name, candidates, fields)
         };
+        let special_field_name = match attribute_base_name(&attr.name)
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "contentproperty" => Some("Name"),
+            "createfromstring" => Some("MethodName"),
+            _ => None,
+        };
+        if let Some(field_name) = special_field_name {
+            // MIDL's [contentproperty("Name")] maps to
+            // ContentPropertyAttribute, which has a default constructor and a
+            // public Name field rather than a one-argument constructor.
+            if attr.positional.len() != 1 {
+                return Err(format!("attribute `{}` expects one argument", attr.name));
+            }
+            let field_ty = fields
+                .iter()
+                .find(|(name, _)| name == field_name)
+                .map(|(_, ty)| ty.clone())
+                .ok_or_else(|| {
+                    format!(
+                        "attribute `{}` has no public field `{field_name}`",
+                        attr.name
+                    )
+                })?;
+            let value = self.attribute_value(&field_ty, &attr.positional[0])?;
+            let typeref = self.out.TypeRef(&namespace, &name);
+            let signature = metadata::Signature {
+                flags: metadata::MethodCallAttributes::HASTHIS,
+                return_type: metadata::Type::Void,
+                types: Vec::new(),
+            };
+            let ctor = self.out.MemberRef(
+                ".ctor",
+                &signature,
+                writer::MemberRefParent::TypeRef(typeref),
+            );
+            self.out.Attribute(
+                target,
+                writer::AttributeType::MemberRef(ctor),
+                &[(field_name.to_string(), value)],
+            );
+            return Ok(());
+        }
+
         if candidates.is_empty() {
             return Err(format!(
                 "attribute `{}` has no constructor with {} argument(s)",
@@ -655,6 +798,12 @@ impl Emitter<'_> {
             "contract" => Some("ContractVersionAttribute"),
             "contractversion" => Some("ContractVersionAttribute"),
             "default" => Some("DefaultAttribute"),
+            "contentproperty" => Some("ContentPropertyAttribute"),
+            "default_overload" => Some("DefaultOverloadAttribute"),
+            "createfromstring" => Some("CreateFromStringAttribute"),
+            "bindable" => Some("BindableAttribute"),
+            "exclusiveto" => Some("ExclusiveToAttribute"),
+            "method_name" => Some("MethodNameAttribute"),
             "deprecated" => Some("DeprecatedAttribute"),
             "flags" => Some("FlagsAttribute"),
             _ => None,
@@ -668,8 +817,10 @@ impl Emitter<'_> {
         }
         for namespace in [
             "Microsoft.UI.Xaml",
+            "Microsoft.UI.Xaml.Data",
             "Windows.Foundation.Metadata",
             "Microsoft.UI.Xaml.Markup",
+            "Windows.UI.Xaml.Markup",
             "System",
         ] {
             for name in &names {
@@ -926,6 +1077,7 @@ impl Emitter<'_> {
         signature_flags: metadata::MethodCallAttributes,
         attrs: &[Attribute],
     ) -> Result<GuidMethod, String> {
+        let name = name.to_string();
         let ret = self.resolve(ret)?;
         let types: Vec<metadata::Type> = params
             .iter()
@@ -941,7 +1093,7 @@ impl Emitter<'_> {
             .collect::<Result<_, _>>()?;
         let out_flags: Vec<bool> = params.iter().map(|param| param.out).collect();
         let method = self.out.MethodDef(
-            name,
+            &name,
             &metadata::Signature {
                 flags: signature_flags,
                 return_type: ret.clone(),
@@ -961,7 +1113,7 @@ impl Emitter<'_> {
             self.apply_attributes(writer::HasAttribute::Param(param_row), &param.attrs)?;
         }
         self.apply_attributes(writer::HasAttribute::MethodDef(method), attrs)?;
-        Ok((name.to_string(), types, out_flags, ret))
+        Ok((name, types, out_flags, ret, false))
     }
 
     // --- declarations -----------------------------------------------------------
@@ -1008,7 +1160,13 @@ impl Emitter<'_> {
                 writer::HasAttribute::TypeDef(ty),
                 self.namespace_name,
                 &delegate.name,
-                &[("Invoke", params.as_slice(), out_flags.as_slice(), &ret)],
+                &[(
+                    "Invoke",
+                    params.as_slice(),
+                    out_flags.as_slice(),
+                    &ret,
+                    false,
+                )],
             ),
         }
 
@@ -1122,7 +1280,6 @@ impl Emitter<'_> {
             writer::TypeDefOrRef::default(),
             metadata::TypeAttributes::Interface
                 | metadata::TypeAttributes::Abstract
-                | metadata::TypeAttributes::Import
                 | metadata::TypeAttributes::WindowsRuntime,
         );
         let target = writer::HasAttribute::TypeDef(ty);
@@ -1161,9 +1318,17 @@ impl Emitter<'_> {
         let members: Vec<&Member> = interface.members.iter().collect();
         let mut methods = Vec::new();
         self.interface_members(ty, &members, false, &mut methods)?;
-        let refs: Vec<(&str, &[metadata::Type], &[bool], &metadata::Type)> = methods
+        let refs: Vec<(&str, &[metadata::Type], &[bool], &metadata::Type, bool)> = methods
             .iter()
-            .map(|(name, types, outs, ret)| (name.as_str(), types.as_slice(), outs.as_slice(), ret))
+            .map(|(name, types, outs, ret, event_remove)| {
+                (
+                    name.as_str(),
+                    types.as_slice(),
+                    outs.as_slice(),
+                    ret,
+                    *event_remove,
+                )
+            })
             .collect();
         match explicit_guid {
             Some((data1, data2, data3, data4)) => {
@@ -1198,10 +1363,14 @@ impl Emitter<'_> {
         let default_ctor = public_ctors.iter().any(|ctor| ctor.params.is_empty());
         let parameterized: Vec<&Ctor> = public_ctors
             .iter()
-            .copied()
+            .cloned()
             .filter(|ctor| !ctor.params.is_empty())
             .collect();
-        let has_factory = !parameterized.is_empty();
+        // MIDL exposes constructors of unsealed runtimeclasses through a
+        // composable factory instead of an activatable one, so derived classes
+        // can provide the base interface.
+        let composable = !class.is_static && class.unsealed && !public_ctors.is_empty();
+        let has_factory = !parameterized.is_empty() || composable;
         if factory_interface_attr.is_some() && !has_factory {
             return Err(format!(
                 "`constructor_name` on runtimeclass `{}` requires at least one public parameterized constructor (protected/composable constructors are not supported yet)",
@@ -1247,10 +1416,21 @@ impl Emitter<'_> {
         // `runtimeclass X : ISomething`). Everything else derives from a class.
         let mut base_class = None;
         let mut interfaces = Vec::new();
+        let mut explicit_default = None;
         for extends in &class.extends {
             let (name, category) = self.resolve_category(&extends.ty)?;
             match category {
-                TypeCategory::Interface => interfaces.push(name),
+                TypeCategory::Interface => {
+                    if extends
+                        .attrs
+                        .iter()
+                        .any(|attr| attribute_base_name(&attr.name).eq_ignore_ascii_case("default"))
+                    {
+                        explicit_default = Some(name);
+                    } else {
+                        interfaces.push(name);
+                    }
+                }
                 TypeCategory::Class => {
                     if base_class.is_some() {
                         return Err(format!(
@@ -1268,17 +1448,7 @@ impl Emitter<'_> {
                 }
             }
         }
-        let external_default = if base_class.is_none() && !interfaces.is_empty() {
-            Some(interfaces.remove(0))
-        } else {
-            None
-        };
-        if external_default.is_some() && !instance_members.is_empty() {
-            return Err(format!(
-                "runtimeclass `{}` uses an external default interface and therefore cannot declare instance members",
-                class.name
-            ));
-        }
+        let external_default = explicit_default;
         if external_default.is_some() && default_interface_attr.is_some() {
             return Err(format!(
                 "runtimeclass `{}` uses an external default interface and cannot also specify `interface_name`",
@@ -1286,9 +1456,62 @@ impl Emitter<'_> {
             ));
         }
 
-        let default_interface = default_interface_attr.unwrap_or_else(|| {
-            GeneratedInterface::local(self.namespace_name, format!("I{}", class.name))
-        });
+        // MIDL lists the transitive bases of generic collection interfaces on
+        // the runtimeclass (IObservableVector<T> also implements IVector<T> and
+        // IIterable<T>).  Projections such as CsWinRT rely on those rows.
+        let mut interface_closure = Vec::new();
+        let mut interface_seen = std::collections::HashSet::new();
+        for name in &interfaces {
+            expand_interface(name, &mut interface_closure, &mut interface_seen);
+        }
+        let mut default_bases = Vec::new();
+        if let Some(default) = &external_default {
+            let mut seen = std::collections::HashSet::new();
+            for base in interface_bases(default) {
+                expand_interface(&base, &mut default_bases, &mut seen);
+            }
+        }
+
+        let default_interface = match default_interface_attr {
+            Some(spec) => spec,
+            None => {
+                // MIDL names the generated default interface `I{Class}` and
+                // appends the first free ordinal when a declared interface
+                // already uses that name (`ITrigger` next to `class Trigger`).
+                let mut suffix = 1u32;
+                loop {
+                    let name = if suffix == 1 {
+                        format!("I{}", class.name)
+                    } else {
+                        format!("I{}{}", class.name, suffix)
+                    };
+                    if self.local_category_in(self.namespace_name, &name).is_none() {
+                        break GeneratedInterface::local(self.namespace_name, name);
+                    }
+                    suffix += 1;
+                }
+            }
+        };
+        // MIDL puts instance members declared alongside an external default
+        // interface into a separate, synthesized interface named after the
+        // class.  If that name is already taken (`IActivity` next to
+        // `runtimeclass Activity`, for example), append the first free ordinal.
+        let secondary_interface = if external_default.is_some() && !instance_members.is_empty() {
+            let mut suffix = 1u32;
+            loop {
+                let name = if suffix == 1 {
+                    format!("I{}", class.name)
+                } else {
+                    format!("I{}{}", class.name, suffix)
+                };
+                if self.local_category_in(self.namespace_name, &name).is_none() {
+                    break Some(GeneratedInterface::local(self.namespace_name, name));
+                }
+                suffix += 1;
+            }
+        } else {
+            None
+        };
         let statics_interface = statics_interface_attr.unwrap_or_else(|| {
             GeneratedInterface::local(self.namespace_name, format!("I{}Statics", class.name))
         });
@@ -1296,8 +1519,37 @@ impl Emitter<'_> {
             GeneratedInterface::local(self.namespace_name, format!("I{}Factory", class.name))
         });
 
+        let overridable_members = collected.overridable.clone();
+        let overrides_interface =
+            GeneratedInterface::local(self.namespace_name, format!("I{}Overrides", class.name));
+        if !class.is_static && !overridable_members.is_empty() {
+            self.interface(class, &overrides_interface, false, &overridable_members)?;
+        }
+        let protected_members = collected.protected.clone();
+        let protected_interface = if !class.is_static && !protected_members.is_empty() {
+            let mut suffix = 1u32;
+            loop {
+                let name = if suffix == 1 {
+                    format!("I{}Protected", class.name)
+                } else {
+                    format!("I{}Protected{}", class.name, suffix)
+                };
+                if self.local_category_in(self.namespace_name, &name).is_none() {
+                    break Some(GeneratedInterface::local(self.namespace_name, name));
+                }
+                suffix += 1;
+            }
+        } else {
+            None
+        };
+        if let Some(interface) = &protected_interface {
+            self.interface(class, interface, false, &protected_members)?;
+        }
         if !class.is_static && external_default.is_none() {
             self.interface(class, &default_interface, false, &instance_members)?;
+        }
+        if let Some(interface) = &secondary_interface {
+            self.interface(class, interface, false, &instance_members)?;
         }
         for (spec, group) in &collected.instance_groups {
             self.interface(class, spec, false, group)?;
@@ -1309,7 +1561,12 @@ impl Emitter<'_> {
             self.interface(class, spec, true, group)?;
         }
         if has_factory {
-            self.factory_interface(class, &factory_interface, &parameterized)?;
+            let ctors: &[&Ctor] = if composable {
+                &public_ctors
+            } else {
+                &parameterized
+            };
+            self.factory_interface(class, &factory_interface, ctors, composable)?;
         }
 
         // The runtimeclass itself. A class with an external default interface still
@@ -1383,11 +1640,15 @@ impl Emitter<'_> {
         self.attr_version(target);
         self.attr_threading(target);
         self.attr_marshaling(target);
-        if default_ctor {
+        if default_ctor && !composable {
             self.attr_activatable(target);
         }
         if has_factory {
-            self.attr_activatable_factory(target, &factory_interface.type_name());
+            if composable {
+                self.attr_composable(target, &factory_interface.type_name());
+            } else {
+                self.attr_activatable_factory(target, &factory_interface.type_name());
+            }
         }
         if has_default_statics {
             self.attr_statics(target, &statics_interface.type_name());
@@ -1398,6 +1659,12 @@ impl Emitter<'_> {
         self.apply_attributes(target, &class.attrs)?;
 
         if !class.is_static {
+            // The synthesized interface for instance members comes first, as
+            // MIDL emits it before the explicit default interface.
+            if let Some(interface) = &secondary_interface {
+                self.out
+                    .InterfaceImpl(ty, &metadata::Type::ClassName(interface.type_name()));
+            }
             // Default interface: `InterfaceImpl` plus the `Default` attribute.
             let default_type = match &external_default {
                 Some(name) => metadata::Type::ClassName(name.clone()),
@@ -1410,14 +1677,46 @@ impl Emitter<'_> {
                 &[],
                 vec![],
             );
+            // Bases inherited by an external default interface.
+            for name in &default_bases {
+                self.out
+                    .InterfaceImpl(ty, &metadata::Type::ClassName(name.clone()));
+            }
             // Additional interfaces are implemented without the `Default` attribute.
-            for name in &interfaces {
+            for name in &interface_closure {
                 self.out
                     .InterfaceImpl(ty, &metadata::Type::ClassName(name.clone()));
             }
             for (spec, _) in &collected.instance_groups {
                 self.out
                     .InterfaceImpl(ty, &metadata::Type::ClassName(spec.type_name()));
+            }
+            if let Some(interface) = &protected_interface {
+                let row = self
+                    .out
+                    .InterfaceImpl(ty, &metadata::Type::ClassName(interface.type_name()));
+                self.apply_attribute(
+                    writer::HasAttribute::InterfaceImpl(row),
+                    &Attribute {
+                        name: "protected".to_string(),
+                        positional: Vec::new(),
+                        named: Vec::new(),
+                    },
+                )?;
+            }
+            if !overridable_members.is_empty() {
+                let row = self.out.InterfaceImpl(
+                    ty,
+                    &metadata::Type::ClassName(overrides_interface.type_name()),
+                );
+                self.apply_attribute(
+                    writer::HasAttribute::InterfaceImpl(row),
+                    &Attribute {
+                        name: "overridable".to_string(),
+                        positional: Vec::new(),
+                        named: Vec::new(),
+                    },
+                )?;
             }
         }
 
@@ -1433,11 +1732,18 @@ impl Emitter<'_> {
                 set,
                 is_static: false,
                 protected,
+                overridable,
                 ..
             } = member
             {
                 let member_ty = self.resolve(member_ty)?;
-                let flags = if *protected {
+                let flags = if *overridable {
+                    // Overridable members are protected virtual on the class:
+                    // MIDLRT marks them Family (not Public/Final).  XamlCompiler
+                    // reflects only public members, so exposing them as public
+                    // makes it call a member the projection does not expose.
+                    instance_overridable_property_flags()
+                } else if *protected {
                     instance_protected_property_flags()
                 } else {
                     class_member_flags()
@@ -1485,6 +1791,13 @@ impl Emitter<'_> {
                 first_property.get_or_insert(property);
             }
         }
+        let mut method_totals: HashMap<String, u32> = HashMap::new();
+        for member in &members {
+            if let Member::Method { name, .. } = member {
+                *method_totals.entry(name.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut used_method_names: HashMap<String, u32> = HashMap::new();
         for member in &members {
             match member {
                 Member::Method {
@@ -1494,9 +1807,10 @@ impl Emitter<'_> {
                     params,
                     is_static,
                     protected,
+                    overridable,
                     ..
                 } => {
-                    if *protected && *is_static {
+                    if (*protected || *overridable) && *is_static {
                         return Err(format!(
                             "static method `{name}` on runtimeclass `{}` cannot be protected",
                             class.name
@@ -1504,6 +1818,8 @@ impl Emitter<'_> {
                     }
                     let flags = if *is_static {
                         class_method_flags()
+                    } else if *overridable {
+                        instance_overridable_method_flags()
                     } else if *protected {
                         instance_protected_method_flags()
                     } else {
@@ -1514,7 +1830,23 @@ impl Emitter<'_> {
                     } else {
                         metadata::MethodCallAttributes::HASTHIS
                     };
-                    self.method(name, ret, params, flags, signature_flags, attrs)?;
+                    let count = used_method_names.entry(name.clone()).or_insert(0);
+                    *count += 1;
+                    let overloaded = method_totals.get(name).copied().unwrap_or(0) > 1;
+                    let mut method_attrs = attrs.clone();
+                    if let Some(abi_name) = method_name_value(attrs) {
+                        // `[method_name]` sets the ABI name while the class keeps
+                        // the name written in the IDL.
+                        method_attrs.push(overload_attribute(&abi_name));
+                    } else if overloaded {
+                        let abi_name = if *count == 1 {
+                            name.clone()
+                        } else {
+                            format!("{name}{count}")
+                        };
+                        method_attrs.push(overload_attribute(&abi_name));
+                    }
+                    self.method(name, ret, params, flags, signature_flags, &method_attrs)?;
                 }
                 Member::Event {
                     attrs: _,
@@ -1566,14 +1898,22 @@ impl Emitter<'_> {
 
         let selected: Vec<&Member> = members
             .iter()
-            .copied()
+            .cloned()
             .filter(|member| is_static(member) == statics)
             .collect();
         let mut methods = Vec::new();
         self.interface_members(ty, &selected, statics, &mut methods)?;
-        let refs: Vec<(&str, &[metadata::Type], &[bool], &metadata::Type)> = methods
+        let refs: Vec<(&str, &[metadata::Type], &[bool], &metadata::Type, bool)> = methods
             .iter()
-            .map(|(name, types, outs, ret)| (name.as_str(), types.as_slice(), outs.as_slice(), ret))
+            .map(|(name, types, outs, ret, event_remove)| {
+                (
+                    name.as_str(),
+                    types.as_slice(),
+                    outs.as_slice(),
+                    ret,
+                    *event_remove,
+                )
+            })
             .collect();
         match spec.guid {
             Some((data1, data2, data3, data4)) => {
@@ -1593,6 +1933,13 @@ impl Emitter<'_> {
     ) -> Result<(), String> {
         let mut first_property = None;
         let mut first_event = None;
+        let mut method_totals: HashMap<String, u32> = HashMap::new();
+        for member in members {
+            if let Member::Method { name, .. } = member {
+                *method_totals.entry(name.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut used_method_names: HashMap<String, u32> = HashMap::new();
         for member in members {
             match member {
                 Member::Property {
@@ -1630,7 +1977,13 @@ impl Emitter<'_> {
                     )?;
                     first_property.get_or_insert(property);
                     if *get {
-                        methods.push((format!("get_{name}"), vec![], vec![], member_ty.clone()));
+                        methods.push((
+                            format!("get_{name}"),
+                            vec![],
+                            vec![],
+                            member_ty.clone(),
+                            false,
+                        ));
                     }
                     if *set {
                         methods.push((
@@ -1638,6 +1991,7 @@ impl Emitter<'_> {
                             vec![member_ty.clone()],
                             vec![false],
                             metadata::Type::Void,
+                            false,
                         ));
                     }
                 }
@@ -1663,14 +2017,34 @@ impl Emitter<'_> {
                     } else {
                         interface_method_flags()
                     };
-                    methods.push(self.method(
+                    let count = used_method_names.entry(name.clone()).or_insert(0);
+                    *count += 1;
+                    let overloaded = method_totals.get(name).copied().unwrap_or(0) > 1;
+                    let mut method_attrs = attrs.clone();
+                    let abi_name = if let Some(abi_name) = method_name_value(attrs) {
+                        method_attrs.push(overload_attribute(&abi_name));
+                        abi_name
+                    } else if overloaded {
+                        let abi_name = if *count == 1 {
+                            name.clone()
+                        } else {
+                            format!("{name}{count}")
+                        };
+                        method_attrs.push(overload_attribute(&abi_name));
+                        abi_name
+                    } else {
+                        name.clone()
+                    };
+                    let mut method = self.method(
                         name,
                         ret,
                         params,
                         flags,
                         metadata::MethodCallAttributes::HASTHIS,
-                        attrs,
-                    )?);
+                        &method_attrs,
+                    )?;
+                    method.0 = abi_name;
+                    methods.push(method);
                 }
                 Member::Event {
                     attrs: _,
@@ -1697,12 +2071,14 @@ impl Emitter<'_> {
                         vec![handler_ty.clone()],
                         vec![false],
                         self.event_token(),
+                        false,
                     ));
                     methods.push((
                         format!("remove_{name}"),
                         vec![self.event_token()],
                         vec![false],
                         metadata::Type::Void,
+                        true,
                     ));
                 }
                 Member::Scope { .. } => unreachable!("scopes are flattened before emission"),
@@ -1724,7 +2100,6 @@ impl Emitter<'_> {
             writer::TypeDefOrRef::default(),
             metadata::TypeAttributes::Interface
                 | metadata::TypeAttributes::Abstract
-                | metadata::TypeAttributes::Import
                 | metadata::TypeAttributes::WindowsRuntime,
         )
     }
@@ -1734,6 +2109,7 @@ impl Emitter<'_> {
         class: &Class,
         spec: &GeneratedInterface,
         ctors: &[&Ctor],
+        composable: bool,
     ) -> Result<(), String> {
         // Interfaces have no base type (`Extends` is nil); a `System.Object` base would
         // make metadata readers classify them as classes.
@@ -1745,20 +2121,39 @@ impl Emitter<'_> {
 
         let returns = metadata::Type::ClassName(self.type_name(&class.name));
         let mut methods = Vec::new();
-        for ctor in ctors {
-            let param_types: Vec<metadata::Type> = ctor
-                .params
-                .iter()
-                .map(|param| {
-                    if param.is_ref || param.out {
-                        Err("factory constructor parameters cannot use `out`/`ref`".to_string())
-                    } else {
-                        self.resolve(&param.ty)
-                    }
-                })
-                .collect::<Result<_, _>>()?;
+        for (ctor_index, ctor) in ctors.iter().enumerate() {
+            let method_name = if ctor_index == 0 {
+                "CreateInstance".to_string()
+            } else {
+                format!("CreateInstance{}", ctor_index + 1)
+            };
+            // MIDL lists the return `value` parameter first (sequence 0), then the
+            // constructor parameters, then the composable base/inner pair.
+            let mut param_types: Vec<metadata::Type> = Vec::new();
+            let mut param_names: Vec<String> = vec!["value".to_string()];
+            let mut out_flags: Vec<bool> = vec![false];
+            let mut attr_params: Vec<Option<&[Attribute]>> = vec![None];
+            for param in &ctor.params {
+                if param.is_ref || param.out {
+                    return Err("factory constructor parameters cannot use `out`/`ref`".to_string());
+                }
+                param_types.push(self.resolve(&param.ty)?);
+                param_names.push(param.name.clone());
+                out_flags.push(false);
+                attr_params.push(Some(&param.attrs));
+            }
+            if composable {
+                param_types.push(metadata::Type::Object);
+                param_names.push("baseInterface".to_string());
+                out_flags.push(false);
+                attr_params.push(None);
+                param_types.push(metadata::Type::RefMut(Box::new(metadata::Type::Object)));
+                param_names.push("innerInterface".to_string());
+                out_flags.push(true);
+                attr_params.push(None);
+            }
             self.out.MethodDef(
-                "CreateInstance",
+                &method_name,
                 &metadata::Signature {
                     flags: metadata::MethodCallAttributes::HASTHIS,
                     return_type: returns.clone(),
@@ -1767,25 +2162,40 @@ impl Emitter<'_> {
                 interface_method_flags(),
                 method_impl_flags(),
             );
-            for (index, param) in ctor.params.iter().enumerate() {
-                let flags = if param.out {
+            for (index, name) in param_names.iter().enumerate() {
+                // Sequence 0 is the return value row; the ABI parameters follow.
+                let sequence = if index == 0 { 0 } else { index as u16 };
+                let flags = if index == 0 {
+                    metadata::ParamAttributes::default()
+                } else if out_flags[index] {
                     metadata::ParamAttributes::Out
                 } else {
                     metadata::ParamAttributes::In
                 };
-                let row = self.out.Param(&param.name, (index + 1) as u16, flags);
-                self.apply_attributes(writer::HasAttribute::Param(row), &param.attrs)?;
+                let row = self.out.Param(name, sequence, flags);
+                if let Some(attrs) = attr_params[index] {
+                    self.apply_attributes(writer::HasAttribute::Param(row), attrs)?;
+                }
             }
             methods.push((
-                "CreateInstance".to_string(),
+                method_name,
                 param_types,
-                vec![false; ctor.params.len()],
+                out_flags[1..].to_vec(),
                 returns.clone(),
+                false,
             ));
         }
-        let refs: Vec<(&str, &[metadata::Type], &[bool], &metadata::Type)> = methods
+        let refs: Vec<(&str, &[metadata::Type], &[bool], &metadata::Type, bool)> = methods
             .iter()
-            .map(|(name, types, outs, ret)| (name.as_str(), types.as_slice(), outs.as_slice(), ret))
+            .map(|(name, types, outs, ret, event_remove)| {
+                (
+                    name.as_str(),
+                    types.as_slice(),
+                    outs.as_slice(),
+                    ret,
+                    *event_remove,
+                )
+            })
             .collect();
         match spec.guid {
             Some((data1, data2, data3, data4)) => {
@@ -1801,6 +2211,27 @@ fn attribute_base_name(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
+/// MIDL marks every method of an overloaded group with `[overload("Name")]`, so
+/// projections can expose C++-style overloads instead of the suffixed ABI names.
+fn overload_attribute(name: &str) -> Attribute {
+    Attribute {
+        name: "overload".to_string(),
+        positional: vec![AttrArg::Str(name.to_string())],
+        named: Vec::new(),
+    }
+}
+
+fn method_name_value(attrs: &[Attribute]) -> Option<String> {
+    attrs
+        .iter()
+        .find(|attr| attribute_base_name(&attr.name).eq_ignore_ascii_case("method_name"))
+        .and_then(|attr| attr.positional.first())
+        .and_then(|arg| match arg {
+            AttrArg::Str(value) => Some(value.clone()),
+            _ => None,
+        })
+}
+
 fn is_guid_attribute(attr: &Attribute) -> bool {
     let name = attribute_base_name(&attr.name);
     name.eq_ignore_ascii_case("uuid") || name.eq_ignore_ascii_case("guid")
@@ -1810,7 +2241,13 @@ fn is_metadata_control_attribute(attr: &Attribute) -> bool {
     let name = attribute_base_name(&attr.name);
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "uuid" | "guid" | "interface_name" | "static_name" | "constructor_name"
+        "uuid"
+            | "guid"
+            | "interface_name"
+            | "static_name"
+            | "constructor_name"
+            | "default_interface"
+            | "method_name"
     )
 }
 
@@ -1975,6 +2412,8 @@ fn parse_guid_text(text: &str) -> Result<guid::GuidValue, String> {
 struct CollectedMembers<'a> {
     all: Vec<&'a Member>,
     instance: Vec<&'a Member>,
+    protected: Vec<&'a Member>,
+    overridable: Vec<&'a Member>,
     statics: Vec<&'a Member>,
     instance_groups: Vec<(GeneratedInterface, Vec<&'a Member>)>,
     static_groups: Vec<(GeneratedInterface, Vec<&'a Member>)>,
@@ -1990,6 +2429,10 @@ fn collect_members<'a>(
             out.all.push(member);
             if is_static(member) {
                 out.statics.push(member);
+            } else if is_overridable(member) {
+                out.overridable.push(member);
+            } else if is_protected(member) {
+                out.protected.push(member);
             } else {
                 out.instance.push(member);
             }
@@ -2017,6 +2460,8 @@ fn collect_members<'a>(
         let mut group = CollectedMembers::default();
         collect_members(members, namespace, &mut group)?;
         out.all.extend(group.all);
+        out.overridable.extend(group.overridable);
+        out.protected.extend(group.protected);
         match instance {
             Some(spec) => out.instance_groups.push((spec, group.instance)),
             None => out.instance.extend(group.instance),
@@ -2038,6 +2483,68 @@ fn flatten_enum_values<'a>(values: &'a [idl::EnumValue], out: &mut Vec<&'a idl::
         } else {
             flatten_enum_values(&value.nested, out);
         }
+    }
+}
+
+fn interface_bases(tn: &metadata::TypeName) -> Vec<metadata::TypeName> {
+    if tn.namespace != "Windows.Foundation.Collections" {
+        return Vec::new();
+    }
+    let g = &tn.generics;
+    let make = |name: &str, generics: Vec<metadata::Type>| metadata::TypeName {
+        namespace: tn.namespace.clone(),
+        name: name.to_string(),
+        generics,
+    };
+    match (tn.name.as_str(), g.len()) {
+        ("IObservableVector", 1) => vec![make("IVector", g.clone()), make("IIterable", g.clone())],
+        ("IVector" | "IVectorView", 1) => vec![make("IIterable", g.clone())],
+        ("IObservableMap", 2) => {
+            let pair = metadata::Type::ClassName(metadata::TypeName {
+                namespace: tn.namespace.clone(),
+                name: "IKeyValuePair`2".to_string(),
+                generics: g.clone(),
+            });
+            vec![make("IMap", g.clone()), make("IIterable", vec![pair])]
+        }
+        ("IMap" | "IMapView", 2) => {
+            let pair = metadata::Type::ClassName(metadata::TypeName {
+                namespace: tn.namespace.clone(),
+                name: "IKeyValuePair`2".to_string(),
+                generics: g.clone(),
+            });
+            vec![make("IIterable", vec![pair])]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn expand_interface(
+    tn: &metadata::TypeName,
+    out: &mut Vec<metadata::TypeName>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    let key = format!("{}.{}{:?}", tn.namespace, tn.name, tn.generics);
+    if !seen.insert(key) {
+        return;
+    }
+    out.push(tn.clone());
+    for base in interface_bases(tn) {
+        expand_interface(&base, out, seen);
+    }
+}
+
+fn is_overridable(member: &Member) -> bool {
+    match member {
+        Member::Method { overridable, .. } | Member::Property { overridable, .. } => *overridable,
+        _ => false,
+    }
+}
+
+fn is_protected(member: &Member) -> bool {
+    match member {
+        Member::Method { protected, .. } | Member::Property { protected, .. } => *protected,
+        _ => false,
     }
 }
 
@@ -2105,6 +2612,22 @@ fn class_member_flags() -> metadata::MethodAttributes {
 fn instance_method_flags() -> metadata::MethodAttributes {
     metadata::MethodAttributes::Public
         | metadata::MethodAttributes(0x20)
+        | metadata::MethodAttributes::Virtual
+        | metadata::MethodAttributes::HideBySig
+        | metadata::MethodAttributes::NewSlot
+}
+
+fn instance_overridable_property_flags() -> metadata::MethodAttributes {
+    // MIDLRT emits overridable accessors as protected virtual without Final.
+    metadata::MethodAttributes(0x4)
+        | metadata::MethodAttributes::Virtual
+        | metadata::MethodAttributes::HideBySig
+        | metadata::MethodAttributes::NewSlot
+        | metadata::MethodAttributes::SpecialName
+}
+
+fn instance_overridable_method_flags() -> metadata::MethodAttributes {
+    metadata::MethodAttributes(0x4)
         | metadata::MethodAttributes::Virtual
         | metadata::MethodAttributes::HideBySig
         | metadata::MethodAttributes::NewSlot

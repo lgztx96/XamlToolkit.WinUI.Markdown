@@ -318,3 +318,62 @@ fn builds_abi_shaped_signatures() {
         assert_eq!(actual, expected);
     }
 }
+
+#[test]
+fn matches_midlrt_event_and_factory_guids() {
+    let event_handler = Type::ClassName(TypeName {
+        namespace: "Windows.Foundation".to_string(),
+        name: "EventHandler`1".to_string(),
+        generics: vec![Type::Object],
+    });
+    let token = value("Windows.Foundation", "EventRegistrationToken");
+    let i32_type = Type::I32;
+    let void = Type::Void;
+    let put_params = [i32_type.clone()];
+    let put_flags = [false];
+    let add_params = [event_handler];
+    let add_flags = [false];
+    let none_params: [Type; 0] = [];
+    let none_flags: [bool; 0] = [];
+    let event_methods: Vec<winmdgen::guid::WinrtMethod<'_>> = vec![
+        ("get_Value", &none_params, &none_flags, &i32_type, false),
+        ("put_Value", &put_params, &put_flags, &void, false),
+        ("add_Changed", &add_params, &add_flags, &token, false),
+        ("remove_Changed", &none_params, &none_flags, &void, true),
+    ];
+    let event_string = winmdgen::guid::winrt_interface_string("GuidTest", "ITest", &event_methods);
+    let (d1, d2, d3, d4) = winmdgen::guid::guid_from_interface_string(&event_string);
+    assert_eq!(
+        format!(
+            "{d1:08x}-{d2:04x}-{d3:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            d4[0], d4[1], d4[2], d4[3], d4[4], d4[5], d4[6], d4[7]
+        ),
+        "2ae72069-36cb-5cea-89c9-c58b316fe10e",
+        "{event_string}"
+    );
+
+    let color_source = class("XamlToolkit.Labs.WinUI", "ColorSource");
+    let factory_params = [Type::Object, Type::RefMut(Box::new(Type::Object))];
+    let factory_flags = [false, true];
+    let factory_methods: Vec<winmdgen::guid::WinrtMethod<'_>> = vec![(
+        "CreateInstance",
+        &factory_params,
+        &factory_flags,
+        &color_source,
+        false,
+    )];
+    let factory_string = winmdgen::guid::winrt_interface_string(
+        "XamlToolkit.Labs.WinUI",
+        "IColorSourceFactory",
+        &factory_methods,
+    );
+    let (d1, d2, d3, d4) = winmdgen::guid::guid_from_interface_string(&factory_string);
+    assert_eq!(
+        format!(
+            "{d1:08x}-{d2:04x}-{d3:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            d4[0], d4[1], d4[2], d4[3], d4[4], d4[5], d4[6], d4[7]
+        ),
+        "d8f759d4-d944-5afe-b3ab-e8131f48565c",
+        "{factory_string}"
+    );
+}

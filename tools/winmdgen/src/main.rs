@@ -78,21 +78,17 @@ fn run(args: Args) -> Result<(), String> {
         return Ok(());
     }
 
-    if args.inputs.len() != 1 {
-        return Err(
-            "compiling a winmd takes exactly one input IDL (omit --output for docs only)"
-                .to_string(),
-        );
+    if args.inputs.is_empty() {
+        return Err("at least one input IDL is required".to_string());
     }
-    let input = &args.inputs[0];
     let output = args.output.as_deref().expect("checked above");
     if args.references.is_empty() {
         return Err("--reference is required".to_string());
     }
     if args.verbose {
         eprintln!(
-            "winmdgen: {} -> {} ({} reference winmd)",
-            input.display(),
+            "winmdgen: {} IDL -> {} ({} reference winmd)",
+            args.inputs.len(),
             output.display(),
             args.references.len()
         );
@@ -100,13 +96,23 @@ fn run(args: Args) -> Result<(), String> {
             eprintln!("winmdgen: documentation -> {}", docs.display());
         }
     }
-    winmdgen::generate_with_docs(
-        input,
-        output,
-        &args.references,
-        args.docs.as_deref(),
-        &docs_options,
-    )?;
+    if args.inputs.len() == 1 {
+        winmdgen::generate_with_docs(
+            &args.inputs[0],
+            output,
+            &args.references,
+            args.docs.as_deref(),
+            &docs_options,
+        )?;
+    } else {
+        winmdgen::generate_many_with_docs(
+            &args.inputs,
+            output,
+            &args.references,
+            args.docs.as_deref(),
+            &docs_options,
+        )?;
+    }
     println!("wrote {}", output.display());
     if let Some(docs) = &args.docs {
         println!("wrote {}", docs.display());
