@@ -39,7 +39,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use windows_core::*;
@@ -1672,8 +1672,9 @@ fn create_device(driver: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceC
 }
 
 /// The D3D/D2D/composition devices shared by every renderer on this thread. A private
-/// D3D11 device cost tens of MB per control; the shared set is released when the last
-/// renderer goes away, and rebuilt after a device loss.
+/// D3D11 device cost tens of MB and a dozen threads per control; the shared set lives
+/// while any renderer does, is released with the last one, and is rebuilt after a
+/// device loss.
 struct SharedDevices {
     device: ID3D11Device,
     d2d_device: ID2D1Device,
@@ -1681,14 +1682,14 @@ struct SharedDevices {
 }
 
 thread_local! {
-    static SHARED_DEVICES: RefCell<Option<Rc<SharedDevices>>> = const { RefCell::new(None) };
+    static SHARED_DEVICES: RefCell<Option<Weak<SharedDevices>>> = const { RefCell::new(None) };
 }
 
 impl SharedDevices {
     fn get() -> Result<Rc<SharedDevices>> {
         SHARED_DEVICES.with(|slot| {
-            if let Some(shared) = slot.borrow().as_ref() {
-                return Ok(shared.clone());
+            if let Some(shared) = slot.borrow().as_ref().and_then(Weak::upgrade) {
+                return Ok(shared);
             }
             let (device, _context) = rt(create_device(D3D_DRIVER_TYPE_HARDWARE))
                 .or_else(|_| rt(create_device(D3D_DRIVER_TYPE_WARP)))?;
@@ -1699,12 +1700,13 @@ impl SharedDevices {
                 d2d_device,
                 graphics: RefCell::new(None),
             });
-            *slot.borrow_mut() = Some(shared.clone());
+            *slot.borrow_mut() = Some(Rc::downgrade(&shared));
             Ok(shared)
         })
     }
 
-    /// Drops the shared set so the next renderer rebuilds fresh devices.
+    /// Drops the shared slot so the next renderer rebuilds fresh devices; renderers
+    /// still alive keep the lost set until they are dropped themselves.
     fn invalidate() {
         SHARED_DEVICES.with(|slot| *slot.borrow_mut() = None);
     }
