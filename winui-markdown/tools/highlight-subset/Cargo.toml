@@ -1,0 +1,10 @@
+[package]
+name = "highlight-subset"
+version = "0.1.0"
+edition = "2021"
+description = "Builds the winui-markdown highlight subset dump from the vendored tm-grammars/tm-themes JSON."
+
+[workspace]
+
+[dependencies]
+giallo = { version = "=0.6.0", features = ["dump"] }
