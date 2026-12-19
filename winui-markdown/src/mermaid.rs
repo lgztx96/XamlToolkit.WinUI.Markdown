@@ -195,36 +195,37 @@ fn fit_dimension(cap: f64) -> u32 {
     (dip.ceil() as u32).max(1)
 }
 
-/// The two long-lived renderers (light and dark). A [`Renderer`] owns an engine and its
-/// parsed site configuration, so it is built once per thread instead of per fence; the
-/// actual render still creates a fresh operation per diagram. Rendering happens on the
-/// Windows thread pool (one thread at a time per diagram), and keeping the renderer in a
-/// `thread_local` avoids requiring it to be `Send`/`Sync`; pool threads are reused, so
-/// the cost is paid once per worker, not once per diagram.
+/// The long-lived renderers, built lazily per theme. A [`Renderer`] owns an engine and
+/// its parsed site configuration, so it is built once per thread instead of per fence;
+/// the actual render still creates a fresh operation per diagram. Rendering happens on
+/// the Windows thread pool (one thread at a time per diagram), and keeping the renderer
+/// in a `thread_local` avoids requiring it to be `Send`/`Sync`; pool threads are reused,
+/// so the cost is paid once per worker, not once per diagram. A document that only ever
+/// renders one theme never builds the other.
 fn with_renderer<T>(dark: bool, render: impl FnOnce(&Renderer) -> T) -> T {
     thread_local! {
         static RENDERERS: OnceCell<Renderers> = const { OnceCell::new() };
     }
     RENDERERS.with(|renderers| {
         let renderers = renderers.get_or_init(Renderers::new);
-        render(if dark {
-            &renderers.dark
+        if dark {
+            render(renderers.dark.get_or_init(|| renderer("dark")))
         } else {
-            &renderers.light
-        })
+            render(renderers.light.get_or_init(|| renderer("default")))
+        }
     })
 }
 
 struct Renderers {
-    light: Renderer,
-    dark: Renderer,
+    light: OnceCell<Renderer>,
+    dark: OnceCell<Renderer>,
 }
 
 impl Renderers {
     fn new() -> Self {
         Self {
-            light: renderer("default"),
-            dark: renderer("dark"),
+            light: OnceCell::new(),
+            dark: OnceCell::new(),
         }
     }
 }
