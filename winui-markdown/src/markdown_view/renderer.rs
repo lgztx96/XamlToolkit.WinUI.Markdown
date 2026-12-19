@@ -35,6 +35,7 @@ use ratex_font_loader::outline_cache::{
 };
 use ratex_types::display_item::DisplayItem;
 use ratex_types::path_command::PathCommand;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -314,8 +315,7 @@ pub struct SurfaceRenderer {
     surface_interop: Option<ICompositionDrawingSurfaceInterop>,
     _surface_brush: Option<CompositionSurfaceBrush>,
     visual: Option<Visual>,
-    _device: ID3D11Device,
-    d2d_device: ID2D1Device,
+    shared: Rc<SharedDevices>,
     device_lost: bool,
     pixel_width: i32,
     pixel_height: i32,
@@ -337,9 +337,7 @@ pub struct SurfaceRenderer {
     math_assets: HashMap<(u64, usize), Rc<PreparedMath>>,
     math_glyphs: HashMap<(FontId, u32), Option<Rc<ID2D1Geometry>>>,
     /// In-memory KaTeX faces used to draw math with DirectWrite text antialiasing.
-    /// Declared before the loader so faces release their files before unregistering.
     math_faces: HashMap<FontId, Option<Rc<MathFace>>>,
-    math_fonts: Option<MathFontLoader>,
     /// Changes when the text style inputs change, never on a plain scroll. A text layout
     /// only reapplies its per-range drawing effects when this differs from its own epoch.
     style_epoch: u64,
@@ -417,10 +415,24 @@ struct MathFace {
     _bytes: Vec<u8>,
 }
 
-/// The in-memory DirectWrite font loader; each renderer registers its own instance.
+/// The in-memory DirectWrite font loader, shared by the renderers on this thread.
 struct MathFontLoader {
     factory: IDWriteFactory,
     loader: IDWriteInMemoryFontFileLoader,
+}
+
+/// Built on first use: a document without math never pays for it. The bindings are not
+/// `Send`/`Sync`, so the loader is shared per thread (rendering is UI-thread anyway).
+fn with_math_font_loader<R>(use_loader: impl FnOnce(&MathFontLoader) -> R) -> Option<R> {
+    thread_local! {
+        static LOADER: RefCell<Option<MathFontLoader>> = const { RefCell::new(None) };
+    }
+    LOADER.with(|slot| {
+        if slot.borrow().is_none() {
+            *slot.borrow_mut() = MathFontLoader::new();
+        }
+        slot.borrow().as_ref().map(use_loader)
+    })
 }
 
 impl MathFontLoader {
@@ -497,25 +509,7 @@ impl Drop for MathFontLoader {
 
 impl SurfaceRenderer {
     pub fn new() -> Result<Self> {
-        let (device, _context) = rt(create_device(D3D_DRIVER_TYPE_HARDWARE))
-            .or_else(|_| rt(create_device(D3D_DRIVER_TYPE_WARP)))?;
-        let dxgi: IDXGIDevice = rt(device.cast())?;
-        // A composition drawing surface handed to Direct2D has to come from a graphics
-        // device whose rendering device is a D2D device (not just the DXGI device used by
-        // the D3D path); otherwise requesting ID2D1DeviceContext returns E_INVALIDARG.
-        let d2d_device = unsafe {
-            let mut raw = core::ptr::null_mut();
-            if let Err(error) =
-                D2D1CreateDevice(Interface::as_raw(&dxgi), core::ptr::null(), &mut raw).ok()
-            {
-                // A failed create should not leave a returned interface behind.
-                if !raw.is_null() {
-                    drop(<ID2D1Device as Interface>::from_raw(raw));
-                }
-                return Err(d2d_error(error));
-            }
-            <ID2D1Device as Interface>::from_raw(raw)
-        };
+        let shared = SharedDevices::get()?;
         Ok(Self {
             host: None,
             compositor: None,
@@ -524,8 +518,7 @@ impl SurfaceRenderer {
             surface_interop: None,
             _surface_brush: None,
             visual: None,
-            _device: device,
-            d2d_device,
+            shared,
             device_lost: false,
             pixel_width: 0,
             pixel_height: 0,
@@ -538,7 +531,6 @@ impl SurfaceRenderer {
             math_assets: HashMap::new(),
             math_glyphs: HashMap::new(),
             math_faces: HashMap::new(),
-            math_fonts: MathFontLoader::new(),
             style_epoch: STYLE_EPOCH.fetch_add(1, Ordering::Relaxed),
             selection_epoch: 0,
             last_selection: Vec::new(),
@@ -554,9 +546,7 @@ impl SurfaceRenderer {
         self.detach();
 
         let compositor = CompositionTarget::GetCompositorForCurrentThread()?;
-        let interop: ICompositorInterop = compositor.cast()?;
-        let graphics =
-            unsafe { interop.create_graphics_device(Interface::as_raw(&self.d2d_device)) }?;
+        let graphics = self.shared.graphics_device()?;
         let surface = graphics.CreateDrawingSurface(
             Size {
                 width: 1.0,
@@ -1418,10 +1408,11 @@ impl SurfaceRenderer {
         if let Some(cached) = self.math_faces.get(&font_id) {
             return cached.clone();
         }
-        let face = self.math_fonts.as_ref().and_then(|loader| {
+        let face = with_math_font_loader(|loader| {
             let (bytes, face_index) = math_font_bytes(math, font_id)?;
             loader.face(bytes, face_index).map(Rc::new)
-        });
+        })
+        .flatten();
         if self.math_faces.len() >= 64 {
             self.math_faces.clear();
         }
@@ -1614,13 +1605,18 @@ impl SurfaceRenderer {
     }
 
     /// True after a draw reported device removal or `D2DERR_RECREATE_TARGET`; only then
-    /// is rebuilding the whole renderer justified.
+    /// is rebuilding the whole renderer justified. The shared devices are dropped too,
+    /// so the rebuilt renderer (and every other control) gets a fresh set.
     pub fn device_lost(&self) -> bool {
-        self.device_lost || self.device_removed()
+        let lost = self.device_lost || self.device_removed();
+        if lost {
+            SharedDevices::invalidate();
+        }
+        lost
     }
 
     fn device_removed(&self) -> bool {
-        unsafe { self._device.GetDeviceRemovedReason() }.is_err()
+        unsafe { self.shared.device.GetDeviceRemovedReason() }.is_err()
     }
 
     pub fn detach(&mut self) {
@@ -1672,6 +1668,76 @@ fn create_device(driver: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceC
             <ID3D11Device as Interface>::from_raw(device),
             <ID3D11DeviceContext as Interface>::from_raw(context),
         ))
+    }
+}
+
+/// The D3D/D2D/composition devices shared by every renderer on this thread. A private
+/// D3D11 device cost tens of MB per control; the shared set is released when the last
+/// renderer goes away, and rebuilt after a device loss.
+struct SharedDevices {
+    device: ID3D11Device,
+    d2d_device: ID2D1Device,
+    graphics: RefCell<Option<CompositionGraphicsDevice>>,
+}
+
+thread_local! {
+    static SHARED_DEVICES: RefCell<Option<Rc<SharedDevices>>> = const { RefCell::new(None) };
+}
+
+impl SharedDevices {
+    fn get() -> Result<Rc<SharedDevices>> {
+        SHARED_DEVICES.with(|slot| {
+            if let Some(shared) = slot.borrow().as_ref() {
+                return Ok(shared.clone());
+            }
+            let (device, _context) = rt(create_device(D3D_DRIVER_TYPE_HARDWARE))
+                .or_else(|_| rt(create_device(D3D_DRIVER_TYPE_WARP)))?;
+            let dxgi: IDXGIDevice = rt(device.cast())?;
+            let d2d_device = create_d2d_device(&dxgi)?;
+            let shared = Rc::new(Self {
+                device,
+                d2d_device,
+                graphics: RefCell::new(None),
+            });
+            *slot.borrow_mut() = Some(shared.clone());
+            Ok(shared)
+        })
+    }
+
+    /// Drops the shared set so the next renderer rebuilds fresh devices.
+    fn invalidate() {
+        SHARED_DEVICES.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    fn graphics_device(&self) -> Result<CompositionGraphicsDevice> {
+        if let Some(graphics) = self.graphics.borrow().clone() {
+            return Ok(graphics);
+        }
+        let compositor = CompositionTarget::GetCompositorForCurrentThread()?;
+        let interop: ICompositorInterop = compositor.cast()?;
+        // A composition drawing surface handed to Direct2D has to come from a graphics
+        // device whose rendering device is a D2D device (not just the DXGI device used by
+        // the D3D path); otherwise requesting ID2D1DeviceContext returns E_INVALIDARG.
+        let graphics =
+            unsafe { interop.create_graphics_device(Interface::as_raw(&self.d2d_device)) }?;
+        *self.graphics.borrow_mut() = Some(graphics.clone());
+        Ok(graphics)
+    }
+}
+
+fn create_d2d_device(dxgi: &IDXGIDevice) -> Result<ID2D1Device> {
+    unsafe {
+        let mut raw = core::ptr::null_mut();
+        if let Err(error) =
+            D2D1CreateDevice(Interface::as_raw(dxgi), core::ptr::null(), &mut raw).ok()
+        {
+            // A failed create should not leave a returned interface behind.
+            if !raw.is_null() {
+                drop(<ID2D1Device as Interface>::from_raw(raw));
+            }
+            return Err(d2d_error(error));
+        }
+        Ok(<ID2D1Device as Interface>::from_raw(raw))
     }
 }
 
@@ -2393,7 +2459,7 @@ mod tests {
         let face = Rc::new(loader.face(bytes, face_index).unwrap());
 
         let renderer = SurfaceRenderer::new().unwrap();
-        let context = unsafe { renderer.d2d_device.CreateDeviceContext(0) }.unwrap();
+        let context = unsafe { renderer.shared.d2d_device.CreateDeviceContext(0) }.unwrap();
         let properties = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
