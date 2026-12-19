@@ -1,11 +1,12 @@
 //! giallo highlighting: TextMate grammars and themes. The registry is built once per
-//! process from giallo's builtin grammars and GitHub Light/Dark Plus themes, plus the
-//! control's own MIDL3 and XAML grammars and the bundled VS Code 2026 themes, all
-//! registered from memory. No external asset files and no generated dump are involved. A
-//! token carries the theme's colour and whatever `fontStyle` it reports (the bundled
-//! themes style markup, not code).
+//! process from a subset dump compiled into the DLL (`highlight-subset.zst`: the 36 most
+//! common grammars and four themes, generated from vendored tm-grammars/tm-themes JSON by
+//! `tools/highlight-subset`), plus the control's own MIDL3 and XAML grammars and the
+//! bundled VS Code 2026 themes, all registered from memory. A language outside the subset
+//! renders as plain text, like any unknown language. A token carries the theme's colour
+//! and whatever `fontStyle` it reports (the bundled themes style markup, not code).
 //!
-//! `Registry::builtin` also replaces giallo's process-wide scope repository, and that
+//! `Registry::load` also replaces giallo's process-wide scope repository, and that
 //! repository is a `OnceLock`: whichever registry loads first wins; later loads are silently
 //! ignored. That is safe when this component is the only giallo user in the process; a host
 //! that loads a *different* giallo dump first would make the shared scope ids mean something
@@ -24,6 +25,9 @@ use super::{FontStyle, HighlightedToken};
 /// Code 2026 themes remain registered as a fallback for builds where those are missing.
 const THEME_2026_LIGHT: &[u8] = include_bytes!("../../highlight-themes/2026-light.json");
 const THEME_2026_DARK: &[u8] = include_bytes!("../../highlight-themes/2026-dark.json");
+
+/// Generated subset dump (36 grammars + 4 themes); see `highlight-subset/README.md`.
+const SUBSET: &[u8] = include_bytes!("../../highlight-subset.zst");
 
 /// Picks GitHub Light / Dark Plus for a mode, falling back to the embedded VS Code 2026
 /// themes only when the builtin pair is unavailable.
@@ -64,22 +68,17 @@ pub(super) fn highlight(
     highlight_with(registry, language, source, is_dark)
 }
 
-/// Builds the registry on first use: giallo's builtin grammars and themes plus the
-/// control's MIDL3, XAML and VS Code 2026 themes, registered from the bytes compiled into
-/// the DLL.
-///
-/// The builtin grammars track the giallo release, so there is no separately generated dump
-/// to regenerate on an upgrade. `Registry::builtin` restores that release's process-wide
-/// scope repository; see the module docs.
+/// Builds the registry on first use from the compiled-in subset dump plus MIDL3, XAML
+/// and the 2026 themes. `Registry::load` restores the process-wide scope repository.
 fn create_registry() -> Option<Registry> {
-    let mut registry = match Registry::builtin() {
+    let mut registry = match Registry::load(SUBSET) {
         Ok(registry) => registry,
         Err(error) => {
-            eprintln!("markdown: giallo builtin registry unavailable: {error}");
+            eprintln!("markdown: giallo subset registry unavailable: {error}");
             return None;
         }
     };
-    // `builtin` comes back already linked; a grammar under a new name may still be added,
+    // `load` comes back already linked; a grammar under a new name may still be added,
     // but only a second `link_grammars` resolves the external includes of the additions.
     for (name, bytes) in [("MIDL3", MIDL3_GRAMMAR), ("XAML", XAML_GRAMMAR)] {
         if let Err(error) = registry.add_grammar_from_bytes(bytes) {
@@ -447,5 +446,21 @@ mod tests {
     fn unknown_languages_are_ignored() {
         assert!(highlight("brainfuck", "x", true).is_none());
         assert!(highlight("", "x", true).is_none());
+    }
+
+    /// Detection aliases and the extra themes are present; other languages stay plain.
+    #[test]
+    fn subset_carries_detection_aliases_and_themes() {
+        let registry = create_registry().expect("subset registry");
+        for grammar in [
+            "plain", "text", "cs", "shell", "dockerfile", "batch", "objectivec", "gradle",
+            "md", "rs", "rb", "sh", "zsh", "ps1", "makefile", "htm",
+        ] {
+            assert!(registry.contains_grammar(grammar), "`{grammar}` missing");
+        }
+        for theme in ["github-light", "dark-plus", "github-dark", "light-plus"] {
+            assert!(registry.contains_theme(theme), "theme `{theme}` missing");
+        }
+        assert!(highlight("haskell", "main = putStrLn \"hi\"", true).is_none());
     }
 }
