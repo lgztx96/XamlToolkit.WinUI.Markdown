@@ -8,6 +8,7 @@ use crate::properties::{
 };
 use crate::renderer::WinUIRenderer;
 use crate::state::State;
+use crate::tracker::{IReferenceTrackerExtension, IReferenceTrackerExtension_Impl};
 use crate::winrt::*;
 use crate::xaml::value;
 use std::rc::Rc;
@@ -25,6 +26,7 @@ const MARKDOWN_CONTAINER: &str = "PART_MarkdownContainer";
     MARKDOWN_TEXT_BLOCK_MARKER,
     IMarkdownTextBlock,
     IFrameworkElementOverrides,
+    IReferenceTrackerExtension,
     Compose = true
 )]
 pub struct MarkdownTextBlock {
@@ -32,6 +34,9 @@ pub struct MarkdownTextBlock {
 }
 
 impl MARKDOWN_TEXT_BLOCK_MARKER_Impl for MarkdownTextBlock_Impl {}
+
+// Marker interface: lets XAML enable reference tracking for the composed object.
+impl IReferenceTrackerExtension_Impl for MarkdownTextBlock_Impl {}
 
 /// The state of a control object, for handlers whose sender is the control.
 fn try_state_of(object: &impl windows_core::Interface) -> Option<Rc<State>> {
@@ -52,6 +57,8 @@ pub(crate) fn activate() -> Result<IInspectable> {
 
     let marker: MARKDOWN_TEXT_BLOCK_MARKER = outer.cast()?;
     let state = state_of(&marker);
+    // The inner object owns the reference tracker.
+    state.trackers.attach(&base);
     let _ = state.base.set(base);
     if state.object.set(outer.downgrade()?).is_err() {
         return Err(Error::new(E_FAIL, "the control object is already attached"));

@@ -4,6 +4,7 @@ use crate::delegate_bindings::Windows::Foundation::EventHandler as CallableEvent
 use crate::elements::FlowDocument;
 use crate::local::UiWeak;
 use crate::renderer::WinUIRenderer;
+use crate::tracker::{EventSource, TrackerHandleManager};
 use crate::winrt::LinkClickedEventArgs as WinRTLinkClickedEventArgs;
 use crate::winrt::*;
 use crate::xaml::IReference;
@@ -67,8 +68,10 @@ pub(crate) struct State {
     pub(crate) base: OnceCell<IInspectable>,
     pub document: OnceCell<Rc<FlowDocument>>,
     pub renderer: RefCell<Option<Box<WinUIRenderer>>>,
-    pub winrt_handlers: RefCell<Vec<(i64, CallableEventHandler<WinRTLinkClickedEventArgs>)>>,
-    next_event_token: Cell<i64>,
+    /// The composed object's XAML reference tracker, attached at activation.
+    pub(crate) trackers: Rc<TrackerHandleManager>,
+    /// `LinkClicked` handlers held as tracker references (the C++ `event_source`).
+    winrt_handlers: EventSource<CallableEventHandler<WinRTLinkClickedEventArgs>>,
     pub theme_change_queued: Cell<bool>,
     /// Bumped every render pass; asynchronous elements capture a [`RenderEpoch`] and drop
     /// completions from an older one.
@@ -120,13 +123,14 @@ fn unbox<T: RuntimeType + Clone + 'static>(value: &IInspectable) -> Result<T> {
 
 impl State {
     pub fn new() -> Rc<Self> {
+        let trackers = TrackerHandleManager::new();
         Rc::new(Self {
             object: OnceCell::new(),
             base: OnceCell::new(),
             document: OnceCell::new(),
             renderer: RefCell::new(None),
-            winrt_handlers: RefCell::new(Vec::new()),
-            next_event_token: Cell::new(1),
+            winrt_handlers: EventSource::new(&trackers),
+            trackers,
             theme_change_queued: Cell::new(false),
             render_generation: Cell::new(0),
             scalable_images: RefCell::new(Vec::new()),
@@ -665,36 +669,25 @@ impl State {
         // The projection the interface hands over is the minimal delegate type, which has
         // no callable `Invoke`; the non-minimal pass over the same metadata provides it.
         let handler: CallableEventHandler<WinRTLinkClickedEventArgs> = handler.ok()?.cast()?;
-        let token = self.next_event_token.get();
-        self.next_event_token.set(token.wrapping_add(1));
-        self.winrt_handlers.borrow_mut().push((token, handler));
-        Ok(token)
+        Ok(self.winrt_handlers.add(handler))
     }
 
     pub(crate) fn remove_winrt_handler(&self, token: i64) {
-        self.winrt_handlers
-            .borrow_mut()
-            .retain(|(existing, _)| *existing != token);
+        self.winrt_handlers.remove(token);
     }
 
     pub(crate) fn invoke_winrt_handlers(&self, args: &IInspectable) {
-        let handlers: Vec<CallableEventHandler<WinRTLinkClickedEventArgs>> = self
-            .winrt_handlers
-            .borrow()
-            .iter()
-            .map(|(_, handler)| handler.clone())
-            .collect();
-        if handlers.is_empty() {
+        if self.winrt_handlers.is_empty() {
             return;
         }
         let Ok(sender) = self.object() else { return };
         let Ok(args) = args.cast::<crate::winrt::LinkClickedEventArgs>() else {
             return;
         };
-        for handler in handlers {
+        self.winrt_handlers.invoke(|handler| {
             // The event contract has no failure channel, so the Result is ignored.
             let _ = handler.Invoke(&sender, &args);
-        }
+        });
     }
 
     // -----------------------------------------------------------------------

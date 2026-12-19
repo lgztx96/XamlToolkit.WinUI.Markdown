@@ -12,6 +12,7 @@ use crate::bindings::Windows::System::{Launcher, VirtualKey, VirtualKeyModifiers
 use crate::event::LinkClickedEventArgs;
 use crate::local::Local;
 use crate::local::{UiWeak, handler as local_handler};
+use crate::tracker::{IReferenceTrackerExtension, IReferenceTrackerExtension_Impl};
 use crate::winrt::*;
 use crate::xaml::value;
 use std::collections::HashSet;
@@ -35,6 +36,7 @@ const ASYNC_PARSE_THRESHOLD: usize = 256 * 1024;
     IMarkdownView,
     IFrameworkElementOverrides,
     IUIElementOverrides,
+    IReferenceTrackerExtension,
     Compose = true
 )]
 pub struct MarkdownView {
@@ -42,6 +44,9 @@ pub struct MarkdownView {
 }
 
 impl MARKDOWN_VIEW_MARKER_Impl for MarkdownView_Impl {}
+
+// Marker interface: lets XAML enable reference tracking for the composed object.
+impl IReferenceTrackerExtension_Impl for MarkdownView_Impl {}
 
 impl Drop for MarkdownView {
     fn drop(&mut self) {
@@ -58,6 +63,8 @@ pub(crate) fn activate() -> Result<IInspectable> {
     let (outer, base) = crate::xaml::compose_control(control, properties::CLASS_NAME)?;
     let marker: MARKDOWN_VIEW_MARKER = outer.cast()?;
     let state = state_of(&marker);
+    // The inner object owns the reference tracker.
+    state.trackers.attach(&base);
     let _ = state.base.set(base);
     state.set_object(&outer)?;
     crate::etw::object_created(properties::CLASS_NAME, state_id as usize);
@@ -774,9 +781,9 @@ fn clear_template(state: &Rc<ViewState>) {
         remove_xaml_root_changed(&root, token);
     }
     state.set_last_sizer_height(-1.0);
-    state.scroll_viewer.borrow_mut().take();
-    state.content_sizer.borrow_mut().take();
-    state.surface_host.borrow_mut().take();
+    state.scroll_viewer.set(None);
+    state.content_sizer.set(None);
+    state.surface_host.set(None);
     state.revokers.borrow_mut().clear();
     state.context_flyout_revokers.borrow_mut().clear();
     state.context_flyout_active.set(false);
@@ -859,9 +866,9 @@ fn on_apply_template_core(state: &Rc<ViewState>) -> Result<()> {
     }
     let _ = sizer_input.SetIsTabStop(state.is_text_selection_enabled());
 
-    *state.scroll_viewer.borrow_mut() = Some(scroll.clone());
-    *state.content_sizer.borrow_mut() = Some(sizer);
-    *state.surface_host.borrow_mut() = Some(host.clone());
+    state.scroll_viewer.set(Some(scroll.clone()));
+    state.content_sizer.set(Some(sizer));
+    state.surface_host.set(Some(host.clone()));
 
     let marker: MARKDOWN_VIEW_MARKER = object.cast()?;
     let weak = marker.downgrade()?;

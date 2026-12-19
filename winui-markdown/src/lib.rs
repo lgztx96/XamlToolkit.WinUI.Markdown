@@ -32,6 +32,7 @@ mod math;
 #[cfg(feature = "mermaid")]
 mod mermaid;
 mod registration;
+mod tracker;
 mod ui_thread;
 mod winrt;
 mod xaml;

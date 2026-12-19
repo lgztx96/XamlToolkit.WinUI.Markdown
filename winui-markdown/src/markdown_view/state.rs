@@ -10,6 +10,7 @@ use super::selection::{self, SelectionState};
 use super::theme::Palette;
 use crate::delegate_bindings::Windows::Foundation::EventHandler as CallableEventHandler;
 use crate::local::UiWeak;
+use crate::tracker::{EventSource, TrackerHandleManager, TrackerRef};
 use crate::winrt::*;
 use crate::xaml::{PropertyMember, value};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -41,9 +42,10 @@ pub struct ViewState {
     object: OnceCell<Weak<IInspectable>>,
     /// The inner non-delegating object the overrides forward to.
     pub(crate) base: OnceCell<IInspectable>,
-    pub(crate) scroll_viewer: RefCell<Option<ScrollViewer>>,
-    pub(crate) surface_host: RefCell<Option<Grid>>,
-    pub(crate) content_sizer: RefCell<Option<Grid>>,
+    /// Template parts held as XAML tracker references (the C++ `tracker_ref`).
+    pub(crate) scroll_viewer: TrackerRef<ScrollViewer>,
+    pub(crate) surface_host: TrackerRef<Grid>,
+    pub(crate) content_sizer: TrackerRef<Grid>,
     pub(crate) revokers: RefCell<Vec<EventRevoker>>,
     pub(crate) renderer: RefCell<Option<SurfaceRenderer>>,
     pub(crate) document_layout: RefCell<Option<DocumentLayout>>,
@@ -128,8 +130,10 @@ pub struct ViewState {
     hover_link: RefCell<Option<Arc<str>>>,
     hand_cursor: RefCell<Option<InputSystemCursor>>,
     keyboard_accelerators: RefCell<Vec<KeyboardAccelerator>>,
-    handlers: RefCell<Vec<(i64, CallableEventHandler<LinkClickedEventArgs>)>>,
-    next_handler: Cell<i64>,
+    /// The composed object's XAML reference tracker, attached at activation.
+    pub(crate) trackers: Rc<TrackerHandleManager>,
+    /// `LinkClicked` handlers held as tracker references (the C++ `event_source`).
+    handlers: EventSource<CallableEventHandler<LinkClickedEventArgs>>,
     /// UIA calls are not per frame, but they should not rebuild the whole text and span
     /// table on every range query either. These caches are revision-keyed and only
     /// populated when an automation client asks for them.
@@ -139,12 +143,13 @@ pub struct ViewState {
 
 impl ViewState {
     pub fn new() -> Rc<Self> {
+        let trackers = TrackerHandleManager::new();
         Rc::new(Self {
             object: OnceCell::new(),
             base: OnceCell::new(),
-            scroll_viewer: RefCell::new(None),
-            surface_host: RefCell::new(None),
-            content_sizer: RefCell::new(None),
+            scroll_viewer: TrackerRef::new(&trackers),
+            surface_host: TrackerRef::new(&trackers),
+            content_sizer: TrackerRef::new(&trackers),
             revokers: RefCell::new(Vec::new()),
             renderer: RefCell::new(None),
             document_layout: RefCell::new(None),
@@ -208,8 +213,8 @@ impl ViewState {
             hover_link: RefCell::new(None),
             hand_cursor: RefCell::new(None),
             keyboard_accelerators: RefCell::new(Vec::new()),
-            handlers: RefCell::new(Vec::new()),
-            next_handler: Cell::new(1),
+            handlers: EventSource::new(&trackers),
+            trackers,
             automation_text_cache: RefCell::new(None),
             automation_flat_cache: RefCell::new(None),
         })
@@ -237,20 +242,20 @@ impl ViewState {
     }
 
     pub(crate) fn scroll_viewer(&self) -> Option<ScrollViewer> {
-        self.scroll_viewer.borrow().clone()
+        self.scroll_viewer.get()
     }
 
     pub(crate) fn surface_host(&self) -> Option<Grid> {
-        self.surface_host.borrow().clone()
+        self.surface_host.get()
     }
 
     pub(crate) fn content_sizer(&self) -> Option<Grid> {
-        self.content_sizer.borrow().clone()
+        self.content_sizer.get()
     }
 
     pub(crate) fn horizontal_scroll_offset(&self) -> f32 {
         self.scroll_viewer
-            .borrow()
+            .get()
             .as_ref()
             .and_then(|viewer| viewer.HorizontalOffset().ok())
             .map(|offset| offset as f32)
@@ -307,7 +312,7 @@ impl ViewState {
 
     pub(crate) fn scroll_offset(&self) -> f32 {
         self.scroll_viewer
-            .borrow()
+            .get()
             .as_ref()
             .and_then(|viewer| viewer.VerticalOffset().ok())
             .map(|offset| offset as f32)
@@ -635,26 +640,15 @@ impl ViewState {
         handler: Ref<'_, EventHandler<LinkClickedEventArgs>>,
     ) -> Result<i64> {
         let handler: CallableEventHandler<LinkClickedEventArgs> = handler.ok()?.cast()?;
-        let token = self.next_handler.get();
-        self.next_handler.set(token.wrapping_add(1));
-        self.handlers.borrow_mut().push((token, handler));
-        Ok(token)
+        Ok(self.handlers.add(handler))
     }
 
     pub(crate) fn remove_handler(&self, token: i64) {
-        self.handlers
-            .borrow_mut()
-            .retain(|(existing, _)| *existing != token);
+        self.handlers.remove(token);
     }
 
     pub(crate) fn invoke_handlers(&self, args: &IInspectable) -> bool {
-        let handlers: Vec<CallableEventHandler<LinkClickedEventArgs>> = self
-            .handlers
-            .borrow()
-            .iter()
-            .map(|(_, handler)| handler.clone())
-            .collect();
-        if handlers.is_empty() {
+        if self.handlers.is_empty() {
             return false;
         }
         let Ok(sender) = self.object() else {
@@ -663,9 +657,9 @@ impl ViewState {
         let Ok(args) = args.cast::<LinkClickedEventArgs>() else {
             return false;
         };
-        for handler in handlers {
+        self.handlers.invoke(|handler| {
             let _ = handler.Invoke(&sender, &args);
-        }
+        });
         self.object()
             .ok()
             .and_then(|_| args.cast::<ILinkClickedEventArgs>().ok())

@@ -769,7 +769,7 @@ impl ITextRangeProvider_Impl for MarkdownTextRange_Impl {
             else {
                 return;
             };
-            if let Some(scroll) = state.scroll_viewer.borrow().as_ref() {
+            if let Some(scroll) = state.scroll_viewer.safe_get() {
                 let _ = scroll.ScrollToVerticalOffset(span.top as f64 - 8.0);
             }
         })?;
@@ -786,8 +786,7 @@ fn visible_range(state: &ViewState, text_len: usize) -> Option<(usize, usize)> {
     if map.text.len() != text_len {
         return None;
     }
-    let scroll = state.scroll_viewer.borrow();
-    let scroll = scroll.as_ref()?;
+    let scroll = state.scroll_viewer.safe_get()?;
     let top = scroll.VerticalOffset().unwrap_or(0.0) as f32;
     let viewport = scroll.ViewportHeight().unwrap_or(0.0) as f32;
     if viewport <= 0.0 {
