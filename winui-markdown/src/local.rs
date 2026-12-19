@@ -40,7 +40,11 @@ fn register<T: 'static>(value: T) -> u64 {
 }
 
 fn remove(id: u64) {
-    let value = VALUES.with(|values| values.borrow_mut().remove(&id));
+    // Teardown can destroy the registry before XAML releases the last control; it is
+    // too late to run destructors then anyway.
+    let value = VALUES
+        .try_with(|values| values.borrow_mut().remove(&id))
+        .unwrap_or(None);
     drop(value);
 }
 
@@ -50,7 +54,9 @@ fn with_value<T: 'static>(id: u64, owner: ThreadId, callback: impl FnOnce(&T)) {
         owner,
         "UI state accessed off its owning thread"
     );
-    let value = VALUES.with(|values| values.borrow().get(&id).cloned());
+    let value = VALUES
+        .try_with(|values| values.borrow().get(&id).cloned())
+        .unwrap_or(None);
     if let Some(value) = value {
         callback(value.downcast_ref::<T>().unwrap());
     }
@@ -64,7 +70,9 @@ fn try_with_value<T: 'static, R>(
     if thread::current().id() != owner {
         return Err(Error::from_hresult(RPC_E_WRONG_THREAD));
     }
-    let value = VALUES.with(|values| values.borrow().get(&id).cloned());
+    let value = VALUES
+        .try_with(|values| values.borrow().get(&id).cloned())
+        .unwrap_or(None);
     let value = value.ok_or_else(|| Error::from_hresult(RO_E_CLOSED))?;
     Ok(callback(value.downcast_ref::<T>().unwrap()))
 }
