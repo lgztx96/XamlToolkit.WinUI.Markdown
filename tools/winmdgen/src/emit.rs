@@ -781,37 +781,48 @@ impl Emitter<'_> {
             // MIDL's [contentproperty("Name")] maps to
             // ContentPropertyAttribute, which has a default constructor and a
             // public Name field rather than a one-argument constructor.
-            if attr.positional.len() != 1 {
-                return Err(format!("attribute `{}` expects one argument", attr.name));
-            }
-            let field_ty = fields
+            let named = attr
+                .named
                 .iter()
-                .find(|(name, _)| name == field_name)
-                .map(|(_, ty)| ty.clone())
-                .ok_or_else(|| {
-                    format!(
-                        "attribute `{}` has no public field `{field_name}`",
-                        attr.name
-                    )
-                })?;
-            let value = self.attribute_value(&field_ty, &attr.positional[0])?;
-            let typeref = self.out.TypeRef(&namespace, &name);
-            let signature = metadata::Signature {
-                flags: metadata::MethodCallAttributes::HASTHIS,
-                return_type: metadata::Type::Void,
-                types: Vec::new(),
-            };
-            let ctor = self.out.MemberRef(
-                ".ctor",
-                &signature,
-                writer::MemberRefParent::TypeRef(typeref),
-            );
-            self.out.Attribute(
-                target,
-                writer::AttributeType::MemberRef(ctor),
-                &[(field_name.to_string(), value)],
-            );
-            return Ok(());
+                .any(|(name, _)| name.eq_ignore_ascii_case(field_name));
+            match (attr.positional.len(), named) {
+                // The named form `[ContentProperty(Name = "Text")]` runs the generic
+                // path below, which emits the same default constructor plus field.
+                (0, true) => {}
+                (1, false) => {
+                    let field_ty = fields
+                        .iter()
+                        .find(|(name, _)| name == field_name)
+                        .map(|(_, ty)| ty.clone())
+                        .ok_or_else(|| {
+                            format!(
+                                "attribute `{}` has no public field `{field_name}`",
+                                attr.name
+                            )
+                        })?;
+                    let value = self.attribute_value(&field_ty, &attr.positional[0])?;
+                    let typeref = self.out.TypeRef(&namespace, &name);
+                    let signature = metadata::Signature {
+                        flags: metadata::MethodCallAttributes::HASTHIS,
+                        return_type: metadata::Type::Void,
+                        types: Vec::new(),
+                    };
+                    let ctor = self.out.MemberRef(
+                        ".ctor",
+                        &signature,
+                        writer::MemberRefParent::TypeRef(typeref),
+                    );
+                    self.out.Attribute(
+                        target,
+                        writer::AttributeType::MemberRef(ctor),
+                        &[(field_name.to_string(), value)],
+                    );
+                    return Ok(());
+                }
+                _ => {
+                    return Err(format!("attribute `{}` expects one argument", attr.name));
+                }
+            }
         }
 
         if candidates.is_empty() {
