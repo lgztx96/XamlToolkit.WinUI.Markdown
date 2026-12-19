@@ -24,7 +24,7 @@ use crate::bindings::Windows::Win32::{
     DXGI_FORMAT_B8G8R8A8_UNORM, ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext,
     ID2D1Factory, ID2D1Geometry, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     ID3D11Device, ID3D11DeviceContext, IDWriteFactory, IDWriteFactory5, IDWriteFontFace,
-    IDWriteInMemoryFontFileLoader, IDXGIDevice, POINT, RECT,
+    IDWriteInMemoryFontFileLoader, IDXGIDevice, IDXGIDevice3, POINT, RECT,
 };
 use crate::math::{MathDisplay, PADDING};
 use crate::winrt::*;
@@ -1724,6 +1724,16 @@ impl SharedDevices {
             unsafe { interop.create_graphics_device(Interface::as_raw(&self.d2d_device)) }?;
         *self.graphics.borrow_mut() = Some(graphics.clone());
         Ok(graphics)
+    }
+}
+
+impl Drop for SharedDevices {
+    fn drop(&mut self) {
+        // Return the driver-internal pools before the device goes away, so the GPU
+        // dedicated high-water does not linger after the last control is released.
+        if let Ok(device) = self.device.cast::<IDXGIDevice3>() {
+            unsafe { device.Trim() };
+        }
     }
 }
 
