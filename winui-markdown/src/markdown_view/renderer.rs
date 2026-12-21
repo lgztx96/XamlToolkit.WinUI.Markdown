@@ -16,7 +16,8 @@ use crate::bindings::Windows::Win32::{
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
     D2D1_PIXEL_FORMAT, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateDevice,
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG, D3D11_SDK_VERSION,
+    D3D11CreateDevice,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FACE_TYPE, DWRITE_FONT_FACE_TYPE_CFF,
     DWRITE_FONT_FACE_TYPE_OPENTYPE_COLLECTION, DWRITE_FONT_FACE_TYPE_TRUETYPE,
     DWRITE_FONT_FACE_TYPE_TRUETYPE_COLLECTION, DWRITE_FONT_SIMULATIONS_NONE, DWRITE_GLYPH_RUN,
@@ -1635,6 +1636,25 @@ impl Drop for SurfaceRenderer {
 }
 
 fn create_device(driver: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT as u32;
+    // WINUI_MARKDOWN_D3D_DEBUG=1 enables the D3D11 debug layer when available.
+    let debug = std::env::var_os("WINUI_MARKDOWN_D3D_DEBUG")
+        .is_some_and(|value| !value.is_empty() && value != "0");
+    if debug {
+        match create_device_with_flags(driver, flags | D3D11_CREATE_DEVICE_DEBUG as u32) {
+            Ok(device) => return Ok(device),
+            Err(error) => eprintln!(
+                "markdown: D3D11 debug layer unavailable ({error}); using a normal device"
+            ),
+        }
+    }
+    create_device_with_flags(driver, flags)
+}
+
+fn create_device_with_flags(
+    driver: D3D_DRIVER_TYPE,
+    flags: u32,
+) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     let mut device = core::ptr::null_mut();
     let mut context = core::ptr::null_mut();
     let created = unsafe {
@@ -1642,7 +1662,7 @@ fn create_device(driver: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceC
             core::ptr::null_mut(),
             driver,
             core::ptr::null_mut(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT as u32,
+            flags,
             core::ptr::null(),
             0,
             D3D11_SDK_VERSION as u32,
@@ -1661,7 +1681,11 @@ fn create_device(driver: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceC
                 drop(<ID3D11DeviceContext as Interface>::from_raw(context));
             }
         }
-        return Err(Error::empty());
+        return Err(if created.is_err() {
+            Error::from_hresult(created)
+        } else {
+            Error::empty()
+        });
     }
     unsafe {
         Ok((
