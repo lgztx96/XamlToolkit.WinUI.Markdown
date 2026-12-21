@@ -1671,14 +1671,91 @@ fn create_device(driver: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceC
     }
 }
 
-/// The D3D/D2D/composition devices shared by every renderer on this thread. A private
-/// D3D11 device cost tens of MB and a dozen threads per control; the shared set lives
-/// while any renderer does, is released with the last one, and is rebuilt after a
-/// device loss.
+// Win2D interop: reuse the app's shared CanvasDevice D3D11 device when available.
+windows_core::imp::define_winrt_interface!(
+    ICanvasDeviceStatics,
+    ICanvasDeviceStatics_Vtbl,
+    0x9b6e2b27_cd07_421a_8f69_0ae8a787fe8c
+);
+windows_core::imp::interface_hierarchy!(ICanvasDeviceStatics, IUnknown, IInspectable);
+
+#[repr(C)]
+pub struct ICanvasDeviceStatics_Vtbl {
+    pub base__: IInspectable_Vtbl,
+    pub CreateFromDirect3D11Device:
+        unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT,
+    pub GetSharedDevice: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+}
+
+// IDirect3DDevice and the interop interface that unwraps its DXGI device.
+windows_core::imp::define_winrt_interface!(
+    IDirect3DDevice,
+    IDirect3DDevice_Vtbl,
+    0xa37624ab_8d5f_4650_9d3e_9eae3d9bc670
+);
+windows_core::imp::interface_hierarchy!(IDirect3DDevice, IUnknown, IInspectable);
+
+#[repr(C)]
+pub struct IDirect3DDevice_Vtbl {
+    pub base__: IInspectable_Vtbl,
+}
+
+windows_core::imp::define_interface!(
+    IDirect3DDxgiInterfaceAccess,
+    IDirect3DDxgiInterfaceAccess_Vtbl,
+    0xa9b3d012_3df2_4ee3_b8d1_8695f457d3c1
+);
+windows_core::imp::interface_hierarchy!(IDirect3DDxgiInterfaceAccess, IUnknown);
+
+#[repr(C)]
+pub struct IDirect3DDxgiInterfaceAccess_Vtbl {
+    pub base__: IUnknown_Vtbl,
+    pub GetInterface:
+        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+}
+
+struct CanvasDeviceClass;
+
+impl RuntimeName for CanvasDeviceClass {
+    const NAME: &'static str = "Microsoft.Graphics.Canvas.CanvasDevice";
+}
+
+/// Win2D's shared D3D11 device, if Win2D is loaded and the device is usable.
+fn win2d_shared_device() -> Result<ID3D11Device> {
+    let factory: ICanvasDeviceStatics =
+        windows_core::imp::load_factory::<CanvasDeviceClass, ICanvasDeviceStatics>()?;
+    let canvas_device: IInspectable = unsafe {
+        let mut raw = core::ptr::null_mut();
+        (Interface::vtable(&factory).GetSharedDevice)(Interface::as_raw(&factory), &mut raw).ok()?;
+        IInspectable::from_raw(raw)
+    };
+    let direct3d: IDirect3DDevice = canvas_device.cast()?;
+    let access: IDirect3DDxgiInterfaceAccess = direct3d.cast()?;
+    let dxgi: IDXGIDevice = unsafe {
+        let mut raw = core::ptr::null_mut();
+        (Interface::vtable(&access).GetInterface)(
+            Interface::as_raw(&access),
+            &IDXGIDevice::IID,
+            &mut raw,
+        )
+        .ok()?;
+        IDXGIDevice::from_raw(raw)
+    };
+    let device: ID3D11Device = dxgi.cast()?;
+    if unsafe { device.GetDeviceRemovedReason() }.is_err() {
+        return Err(Error::empty());
+    }
+    Ok(device)
+}
+
+/// The D3D/D2D/composition devices shared by every renderer on this thread, released
+/// with the last renderer and rebuilt after a device loss. Uses Win2D's shared D3D11
+/// device when available.
 struct SharedDevices {
     device: ID3D11Device,
     d2d_device: ID2D1Device,
     graphics: RefCell<Option<CompositionGraphicsDevice>>,
+    owns_device: bool,
 }
 
 thread_local! {
@@ -1691,14 +1768,26 @@ impl SharedDevices {
             if let Some(shared) = slot.borrow().as_ref().and_then(Weak::upgrade) {
                 return Ok(shared);
             }
-            let (device, _context) = rt(create_device(D3D_DRIVER_TYPE_HARDWARE))
-                .or_else(|_| rt(create_device(D3D_DRIVER_TYPE_WARP)))?;
-            let dxgi: IDXGIDevice = rt(device.cast())?;
-            let d2d_device = create_d2d_device(&dxgi)?;
+            let win2d = win2d_shared_device().ok().and_then(|device| {
+                let dxgi: IDXGIDevice = device.cast().ok()?;
+                let d2d_device = create_d2d_device(&dxgi).ok()?;
+                Some((device, d2d_device))
+            });
+            let (device, d2d_device, owns_device) = match win2d {
+                Some((device, d2d_device)) => (device, d2d_device, false),
+                None => {
+                    let (device, _context) = rt(create_device(D3D_DRIVER_TYPE_HARDWARE))
+                        .or_else(|_| rt(create_device(D3D_DRIVER_TYPE_WARP)))?;
+                    let dxgi: IDXGIDevice = rt(device.cast())?;
+                    let d2d_device = create_d2d_device(&dxgi)?;
+                    (device, d2d_device, true)
+                }
+            };
             let shared = Rc::new(Self {
                 device,
                 d2d_device,
                 graphics: RefCell::new(None),
+                owns_device,
             });
             *slot.borrow_mut() = Some(Rc::downgrade(&shared));
             Ok(shared)
@@ -1729,9 +1818,10 @@ impl SharedDevices {
 
 impl Drop for SharedDevices {
     fn drop(&mut self) {
-        // Return the driver-internal pools before the device goes away, so the GPU
-        // dedicated high-water does not linger after the last control is released.
-        if let Ok(device) = self.device.cast::<IDXGIDevice3>() {
+        // Return the driver-internal pools before our device goes away.
+        if self.owns_device
+            && let Ok(device) = self.device.cast::<IDXGIDevice3>()
+        {
             unsafe { device.Trim() };
         }
     }
