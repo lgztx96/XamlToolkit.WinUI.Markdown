@@ -1596,10 +1596,15 @@ impl SurfaceRenderer {
         }
         self.compositor = None;
         self._graphics_device = None;
-        self._surface = None;
         self.surface_interop = None;
         self._surface_brush = None;
         self.visual = None;
+        if let Some(surface) = self._surface.take()
+            && let Ok(closable) = surface.cast::<IClosable>()
+        {
+            // Release the surface's GPU resource now instead of waiting for the compositor.
+            let _ = closable.Close();
+        }
         self.pixel_width = 0;
         self.pixel_height = 0;
         self.full_redraw_required = true;
@@ -1842,6 +1847,11 @@ impl SharedDevices {
 
 impl Drop for SharedDevices {
     fn drop(&mut self) {
+        if let Some(graphics) = self.graphics.borrow_mut().take()
+            && let Ok(closable) = graphics.cast::<IClosable>()
+        {
+            let _ = closable.Close();
+        }
         // Return the driver-internal pools before our device goes away.
         if self.owns_device
             && let Ok(device) = self.device.cast::<IDXGIDevice3>()
