@@ -10,6 +10,7 @@
 		<XamlToolkitMarkdownVariant Condition="'$(XamlToolkitMarkdownVariant)' == ''">Slim</XamlToolkitMarkdownVariant>
 		<_XamlToolkitMarkdownVariantLower>$([System.String]::Copy('$(XamlToolkitMarkdownVariant)').ToLowerInvariant())</_XamlToolkitMarkdownVariantLower>
 		<WinUIToolkitVariantPath>$(MSBuildThisFileDirectory)..\..\lib\native\variants\$(_XamlToolkitMarkdownVariantLower)\win-$(WinUIToolkitPlatform)\XamlToolkit.WinUI.Markdown.dll</WinUIToolkitVariantPath>
+		<WinUIToolkitVariantPdb>$(MSBuildThisFileDirectory)..\..\lib\native\variants\$(_XamlToolkitMarkdownVariantLower)\win-$(WinUIToolkitPlatform)\xamltoolkit_winui_markdown.pdb</WinUIToolkitVariantPdb>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -32,6 +33,9 @@
 			Text="The selected XamlToolkitMarkdownVariant '$(XamlToolkitMarkdownVariant)' has no native DLL at '$(WinUIToolkitVariantPath)'." />
 		<Copy SourceFiles="$(WinUIToolkitVariantPath)"
 			DestinationFiles="$(OutDir)XamlToolkit.WinUI.Markdown.dll" />
+		<Copy SourceFiles="$(WinUIToolkitVariantPdb)"
+			DestinationFiles="$(OutDir)xamltoolkit_winui_markdown.pdb"
+			Condition="Exists('$(WinUIToolkitVariantPdb)')" />
 		<Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\lib\native\XamlToolkit.WinUI.Markdown.pri"
 			DestinationFiles="$(OutDir)XamlToolkit.WinUI.Markdown.pri"
 			Condition="Exists('$(MSBuildThisFileDirectory)..\..\lib\native\XamlToolkit.WinUI.Markdown.pri')" />
